@@ -59,7 +59,7 @@ export function MeasurementsCard({ analysis }: { analysis: AnalysisResult | null
       label: 'Signal quality',
       value: qualityLabel(analysis),
       icon: 'layers' as const,
-      note: analysis?.signal.quality.source === 'dsp' ? 'DSP fallback' : 'Quality model gate',
+      note: !qualityAssessmentEnabled(analysis) ? 'Experimental analysis' : analysis?.signal.quality.source === 'dsp' ? 'DSP fallback' : 'Quality model gate',
     },
     {
       label: 'Analyzed beats',
@@ -94,7 +94,7 @@ export function MeasurementsCard({ analysis }: { analysis: AnalysisResult | null
       <div className="report-panel__header">
         <div>
           <h2>Key measurements</h2>
-          <p>Deterministic DSP measurements from the accepted signal.</p>
+          <p>Measurements from the analyzed signal.</p>
         </div>
       </div>
       <div className="measurement-grid">

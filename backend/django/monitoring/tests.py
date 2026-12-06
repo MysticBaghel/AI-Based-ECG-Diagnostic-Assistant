@@ -246,7 +246,7 @@ def test_analyze_forwards_the_quality_gate_option(
 
     def fake(session_id, **kwargs):
         calls.update(kwargs)
-        return _analysis_payload()
+        return {**_analysis_payload(), "analysis_mode": "research_ungated", "quality_assessed": False}
 
     monkeypatch.setattr(telemetry, "run_analysis", fake)
     response = client.post(

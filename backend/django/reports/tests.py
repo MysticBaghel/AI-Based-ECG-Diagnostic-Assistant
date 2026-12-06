@@ -787,3 +787,14 @@ def test_old_experimental_payload_without_quality_flag_is_not_assessed(
     assert "41.7%" not in text
     assert "Poor" not in text
     assert "NOT FOR CLINICAL INTERPRETATION" in text
+
+
+def test_report_is_refreshed_after_reanalysis(analysed_session, ecg_payload):
+    first = generate_report(analysed_session)
+    analysis = analysed_session.analysis
+    analysis.result = {**analysis.result, "analysis_mode": "research_ungated", "quality_assessed": False}
+    analysis.save()
+    second = generate_report(analysed_session)
+    assert second.version == first.version + 1
+    assert second.analysis_snapshot["analysis_mode"] == "research_ungated"
+    assert generate_report(analysed_session).pk == second.pk

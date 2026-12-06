@@ -10,7 +10,6 @@ from django.db import transaction
 from django.utils import timezone
 
 from monitoring import telemetry
-from monitoring.analysis import run_and_store
 from monitoring.models import Session
 
 from .models import Report
@@ -203,6 +202,7 @@ def _payload(session: Session, report: Report | None, version: int) -> dict:
         "version": version,
         "generated_at": _iso(timezone.now()),
         "analysis_status": analysis.status,
+        "source_analysis_updated_at": _iso(analysis.updated_at),
         "status": snapshot.get("status") or analysis.status,
         "analysis_mode": snapshot.get("analysis_mode") or "clinical",
         "quality_gate_applied": snapshot.get("quality_gate_applied", True),
@@ -275,27 +275,24 @@ def _payload(session: Session, report: Report | None, version: int) -> dict:
 def generate_report(session: Session, *, user=None, regenerate: bool = False) -> Report:
     """Generate or return the latest report for a completed session.
 
-    Without ``regenerate`` this is idempotent: an existing report is returned
-    instead of creating a duplicate. With ``regenerate`` a new version is
-    created from the current stored analysis.
+    Reuse a report only if it was generated from the current stored analysis.
+    Report generation never starts a new analysis or changes its mode.
     """
     if session.status == Session.Status.ACTIVE:
         raise ValueError("Stop the recording before generating a report.")
 
     existing = session.reports.order_by("-version").first()
-    if existing is not None and not regenerate:
-        return existing
-
     analysis = getattr(session, "analysis", None)
-    if analysis is None or analysis.status == analysis.Status.FAILED:
-        run_and_store(session)
-        analysis = getattr(session, "analysis", None)
 
-    if analysis is None or analysis.status == analysis.Status.FAILED:
+    if analysis is None or not analysis.result or analysis.status in (analysis.Status.FAILED, analysis.Status.PENDING):
         raise ValueError(
             "The analysis did not complete, so a report cannot be generated. "
             "Run the analysis again when the compute service is available."
         )
+
+    if (existing is not None and not regenerate
+            and existing.analysis_snapshot.get("source_analysis_updated_at") == _iso(analysis.updated_at)):
+        return existing
 
     version = (existing.version + 1) if existing is not None else 1
 

@@ -13,6 +13,9 @@ interface SectionLike {
   reason?: string | null
   count?: number | null
   analyzed_beats?: number | null
+  lead_verified?: boolean | null
+  lead_status?: string | null
+  reliability?: string | null
 }
 
 /**
@@ -27,6 +30,9 @@ export function findingState(
   const status = (section.status ?? '').toLowerCase()
   if (section.available === false || status === 'unavailable') {
     return { label: 'Model unavailable', tone: 'neutral' }
+  }
+  if (kind === 'morphology' && (section.lead_verified === false || (section.lead_status != null && section.lead_status !== 'verified') || section.reliability?.startsWith('limited'))) {
+    return { label: 'Inconclusive', tone: 'info' }
   }
   if (status === 'limited') return { label: 'Inconclusive', tone: 'info' }
   if (status === 'insufficient_data') {
@@ -88,7 +94,7 @@ export interface OverallState {
 function anyDetected(analysis: AnalysisResult): boolean {
   return (
     analysis.rhythm?.status === 'afib' ||
-    analysis.abnormality?.status === 'positive' ||
+    findingState(analysis.abnormality, 'morphology').label === 'Detected' ||
     analysis.pvc?.status === 'positive' ||
     analysis.pac?.status === 'positive'
   )
@@ -98,6 +104,7 @@ function anyLimited(analysis: AnalysisResult): boolean {
   return (
     !qualityAssessmentEnabled(analysis) ||
     Boolean(analysis.rhythm?.coverage_limited) ||
+    findingState(analysis.abnormality, 'morphology').label === 'Inconclusive' ||
     [analysis.rhythm, analysis.abnormality, analysis.pvc, analysis.pac].some(
       (section) =>
         !section ||

@@ -231,7 +231,7 @@ function RecordingPanel({
     <div className="model-eval__panel">
       <ConfusionMatrix
         matrix={result.matrix}
-        labels={['Negative', 'Positive']}
+        labels={modelId === 'rhythm' ? ['NON_AF', 'AFIB'] : modelId === 'pvc' ? ['NON_PVC', 'PVC'] : modelId === 'pac' ? ['NON_PAC', 'PAC'] : modelId === 'quality' ? ['CLEAN', 'NOISY'] : ['Negative', 'Positive']}
         dataset="This recording"
         sampleCount={result.sample_count}
         unit={result.unit}
@@ -274,13 +274,15 @@ export function ModelEvaluation({
   recordingEvaluation?: RecordingEvaluation | null
 }) {
   const [selected, setSelected] = useState<string>('rhythm')
-  const [view, setView] = useState<'test' | 'recording'>('test')
+  const [view, setView] = useState<'test' | 'recording'>(() =>
+    recordingEvaluation?.available ? 'recording' : 'test',
+  )
 
-  if (!evaluation?.available) {
+  if (!evaluation?.available && !recordingEvaluation?.available) {
     return (
-      <details className="report-panel report-panel--collapsible">
+      <details open className="report-panel report-panel--collapsible">
         <summary>
-          <span>Model evaluation</span>
+          <span>Model evaluation — Confusion matrices</span>
           <span className="report-panel__hint">unavailable</span>
         </summary>
         <div className="report-panel__body">
@@ -293,13 +295,13 @@ export function ModelEvaluation({
     )
   }
 
-  const models = evaluation.models ?? {}
+  const models = evaluation?.models ?? {}
   const model = models[selected]
 
   return (
-    <details className="report-panel report-panel--collapsible">
+    <details open className="report-panel report-panel--collapsible">
       <summary>
-        <span>Model evaluation</span>
+        <span>Model evaluation — Confusion matrices</span>
         <span className="report-panel__hint">
           held-out test results · recording-specific results
         </span>
@@ -341,7 +343,9 @@ export function ModelEvaluation({
           ))}
         </div>
 
-        {!model ? (
+        {view === 'recording' && !model && recordingEvaluation ? (
+          <RecordingPanel evaluation={recordingEvaluation} modelId={selected} />
+        ) : !model ? (
           <p className="muted">
             No evaluation record was stored for this model. A missing record is not a perfect
             score.

@@ -3,6 +3,7 @@ import { getRhythm } from '@/shared/lib/analysis'
 import { Badge, type Tone } from '@/shared/ui'
 import type { AnalysisResult } from '@/shared/types'
 
+import { rhythmFindingState } from './reportStatus'
 import { formatPercentage, formatProbability, formatRegion } from './analysisDisplay'
 
 const NON_AF_NOTE =
@@ -69,7 +70,9 @@ export function RhythmCard({ analysis }: { analysis: AnalysisResult | null }) {
   }
 
   const status = (rhythm.status ?? 'unavailable').toLowerCase()
-  const meta = rhythmMeta(status)
+  const meta = analysis && rhythmFindingState(analysis).label === 'Inconclusive'
+    ? { label: 'Inconclusive', headline: 'AFib cannot be excluded with limited coverage', tone: 'info' as const }
+    : rhythmMeta(status)
   const available = rhythm.available
   const regions = rhythm.regions ?? []
   const model = rhythm.model
@@ -112,7 +115,7 @@ export function RhythmCard({ analysis }: { analysis: AnalysisResult | null }) {
         <div className="mini-metrics" style={{ marginTop: '0.55rem' }}>
           <div className="mini-metric">
             <Icon name="heart" size={14} />
-            AFib probability
+            AFib model score
             <strong>{formatProbability(probability)}</strong>
           </div>
           <div className="mini-metric">

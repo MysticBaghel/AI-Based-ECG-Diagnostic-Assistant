@@ -109,4 +109,7 @@ def run_and_store(
         logger.warning("Analysis failed for session %s: %s", session.id, exc)
         return mark_failed(session, str(exc))
 
+    expected_mode = "clinical" if apply_quality_gate else "research_ungated"
+    if payload.get("analysis_mode", "clinical") != expected_mode:
+        return mark_failed(session, "Compute service returned the wrong analysis mode. Restart the compute service and retry.")
     return store_analysis(session, payload)

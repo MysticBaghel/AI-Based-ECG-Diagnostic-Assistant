@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 
 import { ApiError } from '@/shared/api/http'
 import { analysisApi } from '@/features/analysis/api'
 import { reportsApi } from '@/features/reports/api'
-import type { AnalysisResult, ReportMeta } from '@/shared/types'
+import type { AnalysisResult, ReportMeta, Session } from '@/shared/types'
 import { EmptyState, ErrorBanner, Notice, Spinner } from '@/shared/ui'
 import {
   useChunkIndex,
@@ -31,6 +32,7 @@ import { WaveformPanel } from '../components/WaveformPanel'
 
 export function AnalysisPage() {
   const { sessionId } = useParams<{ sessionId: string }>()
+  const queryClient = useQueryClient()
   const session = useSession(sessionId, 3_000)
   const reports = useReports(sessionId, session.data?.status !== 'active')
   const index = useChunkIndex(sessionId)
@@ -126,7 +128,7 @@ export function AnalysisPage() {
         label: 'AFib-positive region',
       })
     }
-    for (const region of analysis.signal?.quality?.excluded_regions ?? []) {
+    for (const region of (qualityAssessmentEnabled(analysis) ? analysis.signal?.quality?.excluded_regions : []) ?? []) {
       if (!Number.isFinite(region.start_seconds) || !Number.isFinite(region.end_seconds)) {
         continue
       }
@@ -154,7 +156,6 @@ export function AnalysisPage() {
   if (!session.data) return null
 
   const current = session.data
-  const latestReport = reports.data?.[0] ?? null
   const active = current.status === 'active'
   const reportList = reports.data ?? []
   const analysisError = current.analysis?.error ?? ''
@@ -174,19 +175,26 @@ export function AnalysisPage() {
   )
   const researchModeActive = analysis?.analysis_mode === 'research_ungated'
 
-  async function runAnalysis() {
+  async function runAnalysis(selectedMode = applyQualityGate) {
     setBusy('analyse')
     setActionError(null)
     try {
-      const result = await analysisApi.run(current.id, { applyQualityGate })
+      const result = await analysisApi.run(current.id, { applyQualityGate: researchRecording ? selectedMode : true })
+      await queryClient.cancelQueries({ queryKey: [`session:${current.id}`] })
+      queryClient.setQueryData<Session>([`session:${current.id}`], (old) => old ? {
+        ...old,
+        analysis_status: result.status as Session['analysis_status'],
+        analysis: { ...old.analysis, status: result.status as NonNullable<Session['analysis']>['status'], result: result.result, error: result.error, model_version: old.analysis?.model_version ?? '', analyzed_at: result.result?.analyzed_at ?? null, updated_at: new Date().toISOString() },
+      } : old)
+      await queryClient.refetchQueries({ queryKey: [`session:${current.id}`] })
       if (result.status === 'failed') {
         setActionError(result.error || 'Analysis failed. The compute service may be down.')
       }
-      session.refresh()
       reports.refresh()
     } catch (caught) {
       setActionError(caught instanceof ApiError ? caught.message : 'Could not run the analysis.')
     } finally {
+      setGateOverride(null)
       setBusy(null)
     }
   }
@@ -202,7 +210,7 @@ export function AnalysisPage() {
     setBusy('report')
     setActionError(null)
     try {
-      const report = latestReport ?? (await ensureReport(false))
+      const report = await ensureReport(false)
       await reportsApi.download(report)
     } catch (caught) {
       setActionError(caught instanceof ApiError ? caught.message : 'Could not download the report.')
@@ -241,7 +249,10 @@ export function AnalysisPage() {
         busy={busy}
         showGateToggle={researchRecording}
         applyQualityGate={applyQualityGate}
-        onGateChange={(value) => setGateOverride({ sessionId, value })}
+        onGateChange={(value) => {
+          setGateOverride({ sessionId, value })
+          void runAnalysis(value)
+        }}
         onDownload={() => void downloadLatest()}
         onRerun={() => void runAnalysis()}
       />
@@ -346,17 +357,9 @@ export function AnalysisPage() {
       />
 
       <QualityCard analysis={analysis} />
-      {analysis?.comparison && (
-        <AnalysisComparison
-          comparison={analysis.comparison}
-          showQuality={qualityAssessmentEnabled(analysis)}
-        />
-      )}
 
       {analysis && legacy && <AIResultsCard analysis={analysis} status={current.analysis_status} />}
       {analysis && !legacy && <ScreeningFindings analysis={analysis} />}
-
-      <RecommendationsCard analysis={analysis} />
 
       {analysis && !legacy && (
         <ModelEvaluation
@@ -365,6 +368,14 @@ export function AnalysisPage() {
         />
       )}
 
+      <RecommendationsCard analysis={analysis} />
+
+      {analysis?.comparison && (
+        <details className="report-panel">
+          <summary>Experimental comparison</summary>
+          <AnalysisComparison comparison={analysis.comparison} showQuality={qualityAssessmentEnabled(analysis)} />
+        </details>
+      )}
       <TechnicalDetailsCard analysis={analysis} />
 
       <ReportHistoryCard

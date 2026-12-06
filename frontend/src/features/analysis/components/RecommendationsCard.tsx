@@ -1,7 +1,7 @@
 import { getAbnormality, getBeatSection, getQuality, getRhythm } from '@/shared/lib/analysis'
 import type { AnalysisResult } from '@/shared/types'
 
-import { overallAssessment } from './reportStatus'
+import { overallAssessment, qualityAssessmentEnabled } from './reportStatus'
 
 const DISCLAIMER =
   'This report is an AI-assisted screening aid, not a medical diagnosis. A qualified clinician must interpret the ECG in clinical context.'
@@ -41,7 +41,9 @@ export function RecommendationsCard({ analysis }: { analysis: AnalysisResult | n
   const qualityUnusable = assessment.label === 'Insufficient usable signal'
   const detected = assessment.label === 'Abnormality patterns detected'
 
-  if (qualityUnusable) {
+  if (!qualityAssessmentEnabled(analysis)) {
+    actions.push('Experimental results only. Repeat with quality assessment enabled before clinical interpretation.')
+  } else if (qualityUnusable) {
     actions.push(
       'Repeat the recording with stable electrode contact and minimal movement before relying on automatic interpretation.',
     )
@@ -79,16 +81,13 @@ export function RecommendationsCard({ analysis }: { analysis: AnalysisResult | n
     )
   }
 
-  if (quality && (quality.excluded_regions?.length ?? 0) > 0 && !qualityUnusable) {
+  if (qualityAssessmentEnabled(analysis) && quality && (quality.excluded_regions?.length ?? 0) > 0 && !qualityUnusable) {
     actions.push(
       'Findings apply only to the accepted signal intervals shown in the quality timeline.',
     )
   }
 
-  const summary =
-    advice?.available && advice.summary
-      ? advice.summary
-      : assessment.detail
+  const summary = assessment.detail
 
   return (
     <section className="report-panel">

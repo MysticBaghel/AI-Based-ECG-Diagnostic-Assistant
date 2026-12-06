@@ -60,7 +60,9 @@ function morphologyDetail(analysis: AnalysisResult): string {
       ? 'NORM pattern above threshold; no abnormality category crossed its threshold.'
       : 'No morphology category crossed its threshold in the analyzed windows.'
   }
-  return abnormality.reason || 'Morphology was not assessed for this recording.'
+  return abnormality.lead_verified === false || abnormality.reliability?.startsWith('limited')
+    ? 'Lead placement is unverified; morphology scores are not clinically interpretable.'
+    : abnormality.reason || 'Morphology was not assessed for this recording.'
 }
 
 function rowStatusLabel(analysis: AnalysisResult, kind: 'rhythm' | 'pvc' | 'pac' | 'morphology') {
@@ -138,7 +140,9 @@ export function ScreeningFindings({ analysis }: { analysis: AnalysisResult }) {
           status={rowStatusLabel(analysis, 'morphology')}
           detail={morphologyDetail(analysis)}
         >
-          <AbnormalityCard analysis={analysis} />
+          {rowStatusLabel(analysis, 'morphology').label === 'Inconclusive'
+            ? <p className="muted">See technical details for experimental model scores.</p>
+            : <AbnormalityCard analysis={analysis} />}
         </FindingRow>
       </div>
       <p className="report-panel__footnote">

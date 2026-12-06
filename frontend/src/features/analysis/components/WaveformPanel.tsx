@@ -122,8 +122,7 @@ export function WaveformPanel({
         <Icon name="activity" size={14} />
         <strong style={{ color: 'var(--text)' }}>ECG Waveform</strong>
         <span className="recording-panel__scale">
-          <span>25 mm/s</span>
-          <span>10 mm/mV</span>
+          <span>Display scale · calibration unverified</span>
           {chunkCount > 0 && (
             <span>
               chunks {start}–{Math.min(chunkCount - 1, start + size - 1)} of {chunkCount}

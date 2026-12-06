@@ -433,8 +433,10 @@ def _morphology_text(payload: dict) -> str:
         return "Not assessed"
     if status == "insufficient_data":
         return "Not assessed (insufficient signal)"
-    if status == "limited":
-        return "Not assessed (lead/calibration limitation)"
+    if (status == "limited" or abnormality.get("lead_verified") is False
+            or abnormality.get("lead_status") not in (None, "verified")
+            or str(abnormality.get("reliability") or "").startswith("limited")):
+        return "Limited assessment (lead/calibration unverified)"
     categories = [str(item) for item in abnormality.get("positive_categories") or []]
     if status == "positive" and categories:
         return "Patterns suggesting " + ", ".join(categories) + "; limited by lead and calibration"
