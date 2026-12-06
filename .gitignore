@@ -60,3 +60,9 @@ ml/models/
 
 # Local scratch output from validation/report rendering
 .tmp/
+
+# Local documentation and development files
+/docs/
+/ss-of-errors/
+/prompt-*
+/.tmp/
