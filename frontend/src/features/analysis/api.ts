@@ -8,10 +8,16 @@ export interface AnalysisRecordResponse {
 }
 
 export const analysisApi = {
-  run(sessionId: string): Promise<AnalysisRecordResponse> {
+  run(
+    sessionId: string,
+    options: { applyQualityGate: boolean } = { applyQualityGate: true },
+  ): Promise<AnalysisRecordResponse> {
     return request<AnalysisRecordResponse>(
       `/sessions/${encodeURIComponent(sessionId)}/analyze/`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: { apply_quality_gate: options.applyQualityGate },
+      },
     )
   },
 

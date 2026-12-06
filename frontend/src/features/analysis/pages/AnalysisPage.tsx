@@ -6,45 +6,139 @@ import { analysisApi } from '@/features/analysis/api'
 import { reportsApi } from '@/features/reports/api'
 import type { AnalysisResult, ReportMeta } from '@/shared/types'
 import { EmptyState, ErrorBanner, Notice, Spinner } from '@/shared/ui'
-import { Icon } from '@/shared/icons/Icon'
 import {
   useChunkIndex,
   useChunkWindow,
   useReports,
 } from '@/features/analysis/hooks/useAnalysisData'
-import { usePatient } from '@/features/patients/hooks/usePatients'
 import { useSession } from '@/features/sessions/hooks/useSessions'
 import { buildEcgSeries } from '@/shared/lib/ecg'
+import { isLegacyAnalysis } from '@/shared/lib/analysis'
+import { qualityAssessmentEnabled } from '../components/reportStatus'
+import type { EcgChartMarker, EcgChartRegion } from '@/shared/charts/ecgOverlays'
+import { AIResultsCard } from '../components/AIResultsCard'
+import { AnalysisComparison } from '../components/AnalysisComparison'
 import { AnalysisHeader } from '../components/AnalysisHeader'
 import { AnalysisSummaryCard } from '../components/AnalysisSummaryCard'
-import { AIResultsCard } from '../components/AIResultsCard'
 import { MeasurementsCard } from '../components/MeasurementsCard'
-import { ModelInfoCard } from '../components/ModelInfoCard'
-import { PatientInfoCard } from '../components/PatientInfoCard'
+import { ModelEvaluation } from '../components/ModelEvaluation'
+import { QualityCard } from '../components/QualityCard'
+import { RecommendationsCard } from '../components/RecommendationsCard'
 import { ReportHistoryCard } from '../components/ReportHistoryCard'
-import { SessionInfoCard } from '../components/SessionInfoCard'
+import { ScreeningFindings } from '../components/ScreeningFindings'
+import { TechnicalDetailsCard } from '../components/TechnicalDetailsCard'
 import { WaveformPanel } from '../components/WaveformPanel'
 
 export function AnalysisPage() {
   const { sessionId } = useParams<{ sessionId: string }>()
-  const session = useSession(sessionId)
-  const patient = usePatient(session.data?.patient)
+  const session = useSession(sessionId, 3_000)
   const reports = useReports(sessionId, session.data?.status !== 'active')
   const index = useChunkIndex(sessionId)
   const [start, setStart] = useState(0)
   const [size] = useState(12)
   const [busy, setBusy] = useState<'analyse' | 'report' | 'regenerate' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  // Simulation/research recordings default to clinical gating. The toggle is
+  // shown only for those recordings; clinical device recordings always gate.
+  const [gateOverride, setGateOverride] = useState<{
+    sessionId: string | undefined
+    value: boolean
+  } | null>(null)
 
-  const chunks = index.data?.chunks ?? []
+  const chunks = useMemo(() => index.data?.chunks ?? [], [index.data])
   const maxStart = Math.max(0, chunks.length - size)
   const safeStart = Math.min(start, maxStart)
-  const selected = chunks.slice(safeStart, safeStart + size)
-  const window = useChunkWindow(
-    sessionId,
-    selected.map((chunk) => chunk.chunk_index),
+  const selected = useMemo(
+    () => chunks.slice(safeStart, safeStart + size),
+    [chunks, safeStart, size],
   )
+  const selectedIndexes = useMemo(
+    () => selected.map((chunk) => chunk.chunk_index),
+    [selected],
+  )
+  const window = useChunkWindow(sessionId, selectedIndexes)
   const series = useMemo(() => buildEcgSeries(window.data ?? []), [window.data])
+
+  // Derived from the stored snapshot before the early returns so the waveform
+  // annotation hooks below always run in the same order.
+  const analysis = useMemo<AnalysisResult | null>(() => {
+    const result = session.data?.analysis?.result
+    if (!result || !('session_id' in (result as object))) return null
+    return result as AnalysisResult
+  }, [session.data])
+
+  // Analysis timestamps are seconds from the start of the whole recording. The
+  // chart's x axis starts at the first sample of the *selected* window, so the
+  // annotations must be shifted by the window's offset.
+  const markerOffsetSeconds = useMemo(() => {
+    if (chunks.length === 0 || selected.length === 0) return 0
+    const originMs = Math.min(
+      ...selected.map((chunk) => Date.parse(chunk.start_time)).filter(Number.isFinite),
+    )
+    const recordingStartMs = Math.min(
+      ...chunks.map((chunk) => Date.parse(chunk.start_time)).filter(Number.isFinite),
+    )
+    if (!Number.isFinite(originMs) || !Number.isFinite(recordingStartMs)) return 0
+    return (originMs - recordingStartMs) / 1000
+  }, [chunks, selected])
+
+  const markers = useMemo<EcgChartMarker[]>(() => {
+    const timeline = analysis?.beats?.timeline ?? []
+    const viewEnd = series.durationSeconds + 1
+    if (timeline.length === 0 || viewEnd <= 0) return []
+
+    const result: EcgChartMarker[] = []
+    for (const beat of timeline) {
+      if (!Number.isFinite(beat.seconds)) continue
+      const seconds = beat.seconds - markerOffsetSeconds
+      if (seconds < -0.5 || seconds > viewEnd) continue
+      result.push({
+        seconds,
+        kind: 'rpeak',
+        label: `R-peak ${beat.seconds.toFixed(2)} s`,
+      })
+      if (beat.classification === 'pvc') {
+        result.push({ seconds, kind: 'pvc', label: `PVC beat ${beat.beat_index}` })
+      } else if (beat.classification === 'pac') {
+        result.push({ seconds, kind: 'pac', label: `PAC beat ${beat.beat_index}` })
+      } else if (beat.classification === 'ambiguous') {
+        result.push({
+          seconds,
+          kind: 'ambiguous',
+          label: `Ambiguous beat ${beat.beat_index}`,
+        })
+      }
+    }
+    return result
+  }, [analysis, markerOffsetSeconds, series.durationSeconds])
+
+  const regions = useMemo<EcgChartRegion[]>(() => {
+    if (!analysis) return []
+    const result: EcgChartRegion[] = []
+    for (const region of analysis.rhythm?.regions ?? []) {
+      if (!Number.isFinite(region.start_seconds) || !Number.isFinite(region.end_seconds)) {
+        continue
+      }
+      result.push({
+        startSeconds: region.start_seconds - markerOffsetSeconds,
+        endSeconds: region.end_seconds - markerOffsetSeconds,
+        kind: 'afib',
+        label: 'AFib-positive region',
+      })
+    }
+    for (const region of analysis.signal?.quality?.excluded_regions ?? []) {
+      if (!Number.isFinite(region.start_seconds) || !Number.isFinite(region.end_seconds)) {
+        continue
+      }
+      result.push({
+        startSeconds: region.start_seconds - markerOffsetSeconds,
+        endSeconds: region.end_seconds - markerOffsetSeconds,
+        kind: 'excluded',
+        label: region.reason || 'Excluded signal',
+      })
+    }
+    return result
+  }, [analysis, markerOffsetSeconds])
 
   if (!sessionId) {
     return (
@@ -60,19 +154,31 @@ export function AnalysisPage() {
   if (!session.data) return null
 
   const current = session.data
-  const analysis =
-    current.analysis && 'session_id' in (current.analysis.result as object)
-      ? (current.analysis.result as AnalysisResult)
-      : null
   const latestReport = reports.data?.[0] ?? null
   const active = current.status === 'active'
   const reportList = reports.data ?? []
+  const analysisError = current.analysis?.error ?? ''
+  const gateOverrideForSession =
+    gateOverride && gateOverride.sessionId === sessionId
+      ? gateOverride.value
+      : null
+  const applyQualityGate =
+    gateOverrideForSession ??
+    analysis?.analysis_mode !== 'research_ungated'
+  const legacy = isLegacyAnalysis(analysis)
+  const researchRecording = Boolean(
+    analysis?.simulation ||
+      (analysis?.recording?.input_source &&
+        analysis.recording.input_source !== 'device') ||
+      /simulat|research/i.test(current.device_name ?? ''),
+  )
+  const researchModeActive = analysis?.analysis_mode === 'research_ungated'
 
   async function runAnalysis() {
     setBusy('analyse')
     setActionError(null)
     try {
-      const result = await analysisApi.run(current.id)
+      const result = await analysisApi.run(current.id, { applyQualityGate })
       if (result.status === 'failed') {
         setActionError(result.error || 'Analysis failed. The compute service may be down.')
       }
@@ -131,10 +237,25 @@ export function AnalysisPage() {
     <>
       <AnalysisHeader
         session={current}
+        analysis={analysis}
         busy={busy}
+        showGateToggle={researchRecording}
+        applyQualityGate={applyQualityGate}
+        onGateChange={(value) => setGateOverride({ sessionId, value })}
         onDownload={() => void downloadLatest()}
-        onRegenerate={() => void regenerateReport()}
+        onRerun={() => void runAnalysis()}
       />
+
+      {researchModeActive && (
+        <div className="research-banner" role="status">
+          <strong>Experimental Mode — Signal Quality Assessment Disabled.</strong>
+          <span>
+            The signal quality model was not run. All four screening models analysed
+            the complete recording. These results are experimental and not suitable
+            for clinical interpretation.
+          </span>
+        </div>
+      )}
 
       {actionError && <ErrorBanner message={actionError} />}
       {(index.error || window.error) && (
@@ -160,10 +281,54 @@ export function AnalysisPage() {
         />
       )}
 
-      <div className="analysis-top">
-        <PatientInfoCard session={current} patient={patient.data} />
-        <SessionInfoCard session={current} reportCount={reportList.length} />
-      </div>
+      {!active &&
+        !analysis &&
+        current.analysis_status !== 'completed' &&
+        current.analysis_status !== 'unusable' &&
+        current.analysis_status !== 'partial' &&
+        current.analysis_status !== 'insufficient_quality' && (
+          <Notice
+            tone={
+              current.analysis_status === 'failed' ||
+              current.analysis_status === 'unavailable'
+                ? 'warn'
+                : 'info'
+            }
+            icon={current.analysis_status === 'pending' ? 'clock' : 'spark'}
+          >
+            <strong>
+              {current.analysis_status === 'pending'
+                ? 'Analysis is pending.'
+                : current.analysis_status === 'failed'
+                  ? 'Analysis failed.'
+                  : current.analysis_status === 'unavailable'
+                    ? 'Analysis service unavailable.'
+                    : 'Analysis has not run.'}
+            </strong>
+            <span>
+              {current.analysis_status === 'pending'
+                ? 'The compute service is still working on this recording.'
+                : current.analysis_status === 'failed'
+                  ? analysisError || 'The compute service did not return a result.'
+                  : current.analysis_status === 'unavailable'
+                    ? analysisError || 'DSP or inference is not available on this deployment.'
+                    : 'Run the five-model analysis and advice for this completed recording.'}
+            </span>
+            {current.analysis_status !== 'pending' && (
+              <button
+                type="button"
+                className="button button--primary button--sm"
+                onClick={() => void runAnalysis()}
+                disabled={busy !== null}
+              >
+                {busy === 'analyse' ? 'Analysing…' : 'Run Analysis'}
+              </button>
+            )}
+          </Notice>
+        )}
+
+      <AnalysisSummaryCard analysis={analysis} status={current.analysis_status} />
+      <MeasurementsCard analysis={analysis} />
 
       <WaveformPanel
         series={series}
@@ -174,36 +339,40 @@ export function AnalysisPage() {
         loading={index.loading}
         windowLoading={window.loading}
         windowError={window.error}
+        markers={markers}
+        regions={regions}
         onRetry={window.refresh}
         onStart={setStart}
       />
 
-      <div className="analysis-bottom">
-        <AnalysisSummaryCard
-          analysis={analysis}
-          active={active}
-          busy={busy === 'analyse'}
-          onRun={() => void runAnalysis()}
+      <QualityCard analysis={analysis} />
+      {analysis?.comparison && (
+        <AnalysisComparison
+          comparison={analysis.comparison}
+          showQuality={qualityAssessmentEnabled(analysis)}
         />
-        <MeasurementsCard analysis={analysis} />
-        <AIResultsCard analysis={analysis} />
-        <ModelInfoCard analysis={analysis} />
-      </div>
+      )}
 
-      <div className="analysis-warning">
-        <Icon name="alert" size={16} />
-        <span>
-          This is an AI-powered screening aid and not a definitive medical diagnosis. Please
-          consult a qualified healthcare professional for clinical interpretation. ML
-          classification is experimental and unavailable unless a trained model is configured;
-          AI advice is generated from the stored analysis and is not a diagnosis.
-        </span>
-      </div>
+      {analysis && legacy && <AIResultsCard analysis={analysis} status={current.analysis_status} />}
+      {analysis && !legacy && <ScreeningFindings analysis={analysis} />}
+
+      <RecommendationsCard analysis={analysis} />
+
+      {analysis && !legacy && (
+        <ModelEvaluation
+          evaluation={analysis.model_evaluation}
+          recordingEvaluation={analysis.recording_evaluation}
+        />
+      )}
+
+      <TechnicalDetailsCard analysis={analysis} />
 
       <ReportHistoryCard
         reports={reportList}
         loading={reports.loading}
+        busy={busy === 'regenerate'}
         onDownload={(report) => void download(report)}
+        onRegenerate={() => void regenerateReport()}
       />
     </>
   )

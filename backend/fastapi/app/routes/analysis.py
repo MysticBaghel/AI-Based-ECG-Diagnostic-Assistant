@@ -25,12 +25,21 @@ from starlette.concurrency import run_in_threadpool
 
 from app.analysis import run_analysis
 from app.core.security import UserPrincipal, require_user
+from app.ml.comparison import analysis_mode, build_comparison
 from app.db import get_session
 from app.errors import APIError
-from app.models import AnalysisResult, ECGChunk, KnownSession, MLPrediction, SimulationRun
+from app.models import (
+    AnalysisResult,
+    ECGChunk,
+    KnownSession,
+    MLPrediction,
+    SessionAnnotation,
+    SimulationRun,
+)
 from app.registry import require_viewer
 from app.schemas import (
     AnalysisResponse,
+    AnalysisRunRequest,
     MLPredictionListResponse,
     MLPredictionRecord,
 )
@@ -50,6 +59,7 @@ async def _chunks(session: AsyncSession, session_id: uuid.UUID) -> list[dict]:
         {
             "chunk_index": row.chunk_index,
             "sample_rate_hz": row.sample_rate_hz,
+            "start_time": row.start_time,
             "samples": row.samples,
         }
         for row in rows
@@ -83,6 +93,56 @@ async def _simulation_context(
     }
 
 
+def _summary_code(payload: dict) -> tuple[str | None, str | None, float | None]:
+    """One compact finding code for the queryable projection.
+
+    The full per-class detail stays in the JSON snapshot; this is only for
+    filtering and list views. ``None`` means "no single code applies", never
+    "normal".
+    """
+
+    abnormality = payload.get("abnormality") or {}
+    rhythm = payload.get("rhythm") or {}
+    pvc = payload.get("pvc") or {}
+    pac = payload.get("pac") or {}
+
+    afib = rhythm.get("status") == "afib"
+    abnormal = abnormality.get("status") == "positive"
+    pvc_positive = pvc.get("status") == "positive"
+    pac_positive = pac.get("status") == "positive"
+
+    if afib and abnormal:
+        return (
+            "afib_and_abnormality",
+            "Suspected AFib with an abnormality pattern",
+            rhythm.get("afib_probability"),
+        )
+    if afib:
+        return "afib", "Suspected atrial fibrillation", rhythm.get("afib_probability")
+    if abnormal:
+        categories = abnormality.get("positive_categories") or []
+        classes = abnormality.get("classes") or {}
+        probability = None
+        if categories:
+            probability = (classes.get(categories[0]) or {}).get("probability")
+        return "abnormality", "Potential " + ", ".join(categories) + " pattern", probability
+    if pvc_positive and pac_positive:
+        return "pvc_and_pac", "Suspected PVC and PAC beats", None
+    if pvc_positive:
+        return "pvc", "Suspected PVC beats", None
+    if pac_positive:
+        return "pac", "Suspected PAC beats", None
+
+    statuses = {
+        section.get("status")
+        for section in (abnormality, rhythm, pvc, pac)
+        if section.get("status") not in {None, "unavailable"}
+    }
+    if statuses and statuses <= {"negative", "non_af"}:
+        return "normal", "No abnormality detected", None
+    return None, None, None
+
+
 def _prediction_row(
     *,
     session_id: uuid.UUID,
@@ -93,29 +153,65 @@ def _prediction_row(
 ) -> MLPrediction:
     """Project the stored JSON payload into the queryable ML record."""
 
-    ml = payload.get("ml") or {}
-    advice = payload.get("advice") or {}
     signal = payload.get("signal") or {}
     quality = signal.get("quality") or {}
     measurements = payload.get("measurements") or {}
+    abnormality = payload.get("abnormality") or {}
+    rhythm = payload.get("rhythm") or {}
+    pvc = payload.get("pvc") or {}
+    pac = payload.get("pac") or {}
+    beats = payload.get("beats") or {}
+    advice = payload.get("advice") or {}
+    models = payload.get("models") or []
+
+    code, label, confidence = _summary_code(payload)
+    window_count = (
+        len(abnormality.get("windows") or [])
+        + len(rhythm.get("windows") or [])
+        + len(quality.get("windows") or [])
+    )
+
+    model_names = [
+        row.get("name") for row in models if row.get("name") and row.get("available")
+    ]
 
     return MLPrediction(
         session_id=session_id,
         analysis_result_id=analysis_result_id,
         analysis_version=version,
-        model_name=(ml.get("model_name") or None),
-        model_version=(ml.get("model_version") or None),
-        model_sha256=(ml.get("model_sha256") or None),
-        predicted_class=(ml.get("predicted_class") or None),
-        predicted_label=(ml.get("predicted_label") or None),
-        confidence=ml.get("confidence"),
+        pipeline_version=(payload.get("pipeline_version") or None),
+        model_name=(" + ".join(model_names)[:100] or None),
+        model_version=(payload.get("pipeline_version") or None),
+        model_sha256=None,
+        predicted_class=code,
+        predicted_label=label,
+        confidence=confidence,
+        quality_status=(quality.get("status") or None),
         quality_score=quality.get("score"),
+        usable_percentage=quality.get("usable_percentage"),
         heart_rate_bpm=measurements.get("heart_rate_bpm"),
-        window_count=int(ml.get("window_count") or 0),
+        afib_detected=rhythm.get("afib_detected"),
+        afib_probability=rhythm.get("afib_probability"),
+        pvc_count=pvc.get("count"),
+        pac_count=pac.get("count"),
+        ambiguous_beat_count=(
+            len(beats.get("ambiguous") or []) if beats else None
+        ),
+        window_count=window_count,
         signal_duration_seconds=signal.get("duration_seconds"),
         advisor_provider=(advice.get("provider") or None),
         advice_risk_level=(advice.get("risk_level") or None),
-        ml=ml,
+        ml={
+            "schema_version": payload.get("schema_version"),
+            "pipeline_version": payload.get("pipeline_version"),
+            "status": payload.get("status"),
+            "abnormality": abnormality,
+            "rhythm": rhythm,
+            "pvc": pvc,
+            "pac": pac,
+            "models": models,
+            "unavailable_models": payload.get("unavailable_models") or [],
+        },
         advice=advice,
         created_at=created_at,
     )
@@ -126,6 +222,7 @@ async def create_analysis(
     session_id: uuid.UUID,
     user: UserPrincipal = Depends(require_user),
     session: AsyncSession = Depends(get_session),
+    options: AnalysisRunRequest | None = None,
 ) -> AnalysisResponse:
     known = await require_viewer(session, session_id, user)
     if known.status == "active":
@@ -135,8 +232,24 @@ async def create_analysis(
             code="session_active",
         )
 
+    apply_quality_gate = True if options is None else options.apply_quality_gate
     chunks = await _chunks(session, session_id)
     simulation = await _simulation_context(session, session_id)
+    annotation = await session.get(SessionAnnotation, session_id)
+    annotation_text = annotation.content if annotation is not None else None
+
+    # Quality gating is mandatory for a device recording. Disabling it is a
+    # research/simulation option, enforced here rather than only in the UI.
+    if not apply_quality_gate and simulation is None:
+        raise APIError(
+            status_code=422,
+            detail=(
+                "The signal-quality gate can only be disabled for a simulator or "
+                "CSV research recording. Clinical device recordings always use it."
+            ),
+            code="quality_gate_required",
+        )
+
     # DSP scanning and a CPU CNN pass are blocking work. Running them on the
     # event loop would stall every websocket and ingest request for the
     # duration of the analysis.
@@ -147,6 +260,33 @@ async def create_analysis(
         simulation=simulation,
         include_ml=True,
         include_advice=True,
+        ignore_quality_gate=not apply_quality_gate,
+        annotation_text=annotation_text,
+    )
+
+    # Attach a comparison with the most recent run of the other mode. This is a
+    # read of stored payloads, not a second inference pass.
+    previous_rows = list(
+        await session.scalars(
+            select(AnalysisResult)
+            .where(AnalysisResult.session_id == session_id)
+            .order_by(AnalysisResult.version.desc())
+            .limit(10)
+        )
+    )
+    current_mode = analysis_mode(payload)
+    previous = next(
+        (
+            row.analysis
+            for row in previous_rows
+            if analysis_mode(row.analysis or {}) != current_mode
+        ),
+        None,
+    )
+    payload["comparison"] = build_comparison(
+        current=payload,
+        previous=previous,
+        annotation_text=annotation_text,
     )
 
     version = (
@@ -164,7 +304,7 @@ async def create_analysis(
         session_id=session_id,
         version=version,
         status=payload["status"],
-        model_version=(payload.get("ml") or {}).get("model_version"),
+        model_version=(payload.get("pipeline_version") or None),
         analysis=payload,
     )
     session.add(record)
@@ -268,14 +408,22 @@ async def list_ml_predictions(
                 session_id=row.session_id,
                 analysis_version=row.analysis_version,
                 created_at=row.created_at,
+                pipeline_version=row.pipeline_version,
                 model_name=row.model_name,
                 model_version=row.model_version,
                 model_sha256=row.model_sha256,
                 predicted_class=row.predicted_class,
                 predicted_label=row.predicted_label,
                 confidence=row.confidence,
+                quality_status=row.quality_status,
                 quality_score=row.quality_score,
+                usable_percentage=row.usable_percentage,
                 heart_rate_bpm=row.heart_rate_bpm,
+                afib_detected=row.afib_detected,
+                afib_probability=row.afib_probability,
+                pvc_count=row.pvc_count,
+                pac_count=row.pac_count,
+                ambiguous_beat_count=row.ambiguous_beat_count,
                 window_count=row.window_count,
                 signal_duration_seconds=row.signal_duration_seconds,
                 advisor_provider=row.advisor_provider,

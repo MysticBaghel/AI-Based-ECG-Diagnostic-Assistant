@@ -73,6 +73,22 @@ def run_migrations_online() -> None:
     connectable = create_engine(_database_url(), poolclass=pool.NullPool)
 
     with connectable.connect() as connection:
+        if _version_table_schema():
+            # `version_table_schema` only relocates Alembic's bookkeeping table;
+            # it does not change where unqualified DDL lands. Without this, every
+            # migration creates tables in `public` while the application reads
+            # `telemetry` (which `create_all` fills in) - so a migration that
+            # adds a column to an existing table silently edits the wrong copy.
+            connection.exec_driver_sql(
+                f'CREATE SCHEMA IF NOT EXISTS "{_version_table_schema()}"'
+            )
+            connection.exec_driver_sql(
+                f'SET search_path TO "{_version_table_schema()}", public'
+            )
+            # End the implicit transaction this SET opened. Otherwise Alembic's
+            # transaction nests inside it and the connection close rolls the
+            # whole migration (including its version row) back without error.
+            connection.commit()
         context.configure(
             connection=connection,
             target_metadata=target_metadata,

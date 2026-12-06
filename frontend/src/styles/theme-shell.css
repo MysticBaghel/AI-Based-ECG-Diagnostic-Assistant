@@ -126,11 +126,6 @@ code {
   display: none;
 }
 
-.topbar__clock {
-  font-size: 0.72rem;
-  color: var(--muted);
-}
-
 .topbar__right {
   gap: 0.55rem;
 }
@@ -145,20 +140,6 @@ code {
 .icon-button:hover {
   background: var(--surface-2);
   color: var(--text);
-}
-
-.disclaimer-strip {
-  justify-content: center;
-  padding: 0.34rem 1.5rem;
-  font-size: 0.68rem;
-  color: #8a5a12;
-  text-align: center;
-  background: #fff8e9;
-  border-bottom: 1px solid #f5e6c8;
-}
-
-.disclaimer-strip strong {
-  color: #7a4b06;
 }
 
 .content {

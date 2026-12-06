@@ -48,6 +48,10 @@ class Session(models.Model):
     #: Filled from the first stored ECG chunk when analysis runs. The device
     #: decides the real rate; Django records it for the report and the list.
     sample_rate_hz = models.PositiveIntegerField(null=True, blank=True)
+    #: The duration of the samples actually recorded, not including UI delay.
+    #: The property below falls back to ``end_time - start_time`` for rows
+    #: created before this column existed.
+    recorded_duration_seconds = models.FloatField(null=True, blank=True)
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -71,6 +75,8 @@ class Session(models.Model):
 
     @property
     def duration_seconds(self) -> float | None:
+        if self.recorded_duration_seconds is not None:
+            return max(0.0, float(self.recorded_duration_seconds))
         end = self.end_time or timezone.now()
         return max(0.0, (end - self.start_time).total_seconds())
 
@@ -87,6 +93,8 @@ class SessionAnalysis(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
         COMPLETED = "completed", "Completed"
+        PARTIAL = "partial", "Partially completed"
+        INSUFFICIENT_QUALITY = "insufficient_quality", "Insufficient signal quality"
         UNUSABLE = "unusable", "Unusable signal"
         FAILED = "failed", "Failed"
         UNAVAILABLE = "unavailable", "Analysis unavailable"

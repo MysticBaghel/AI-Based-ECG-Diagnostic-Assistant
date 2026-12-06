@@ -9,40 +9,65 @@ from . import telemetry
 
 logger = logging.getLogger(__name__)
 
+#: The unified pipeline statuses that map straight onto a stored column value.
+_REMOTE_STATUS_MAP = {
+    "partial": SessionAnalysis.Status.PARTIAL,
+    "insufficient_quality": SessionAnalysis.Status.INSUFFICIENT_QUALITY,
+    "unusable": SessionAnalysis.Status.UNUSABLE,
+    "unavailable": SessionAnalysis.Status.UNAVAILABLE,
+    "failed": SessionAnalysis.Status.FAILED,
+}
+
 
 def store_analysis(session: Session, payload: dict) -> SessionAnalysis:
-    """Persist one FastAPI analysis response against the session."""
+    """Persist one FastAPI analysis response against the session.
+
+    The unified contract carries an explicit ``status``; a model that could not
+    run makes the whole analysis ``partial`` and an excluded/unusable signal is
+    never silently promoted to ``completed``. The pre-five-model ``ml``/``ai``
+    field stays readable so an old stored analysis still renders.
+    """
     signal = payload.get("signal") or {}
-    # New analyses carry `ml`; `ai` is the pre-CNN field kept readable so an
-    # analysis stored before this change still renders and reports correctly.
     ml = payload.get("ml") or payload.get("ai") or {}
 
-    remote_status = payload.get("status", "completed")
-    quality = (signal.get("quality") or {})
-    if remote_status == "unusable":
-        status = SessionAnalysis.Status.UNUSABLE
-    elif remote_status in {"failed", "unavailable"}:
-        status = SessionAnalysis.Status.FAILED
-    elif quality.get("usable") is False:
-        status = SessionAnalysis.Status.UNUSABLE
+    remote_status = str(payload.get("status") or "completed").lower()
+    quality = signal.get("quality") or {}
+    if remote_status in _REMOTE_STATUS_MAP:
+        analysis_status = _REMOTE_STATUS_MAP[remote_status]
+    elif remote_status == "completed" and quality.get("usable") is False:
+        # Old payloads had no explicit insufficient/unusable status, so the
+        # quality flag was the only signal. Keep that safety net.
+        analysis_status = SessionAnalysis.Status.UNUSABLE
     else:
-        status = SessionAnalysis.Status.COMPLETED
+        analysis_status = SessionAnalysis.Status.COMPLETED
+
+    # The unified payload names the whole pipeline version; older payloads only
+    # carried the single CNN version.
+    model_version = payload.get("pipeline_version") or ml.get("model_version") or ""
+    model_version = str(model_version)[:100]
 
     analysis, _ = SessionAnalysis.objects.update_or_create(
         session=session,
         defaults={
-            "status": status,
+            "status": analysis_status,
             "result": payload,
-            "model_version": (ml.get("model_version") or "")[:100],
+            "model_version": model_version,
             "analyzed_at": timezone.now(),
             "error": "",
         },
     )
 
+    changed: list[str] = []
     sample_rate = signal.get("sample_rate_hz")
     if sample_rate and session.sample_rate_hz != sample_rate:
         session.sample_rate_hz = sample_rate
-        session.save(update_fields=["sample_rate_hz", "updated_at"])
+        changed.append("sample_rate_hz")
+    duration = signal.get("duration_seconds")
+    if duration is not None and session.recorded_duration_seconds is None:
+        session.recorded_duration_seconds = max(0.0, float(duration))
+        changed.append("recorded_duration_seconds")
+    if changed:
+        session.save(update_fields=[*changed, "updated_at"])
 
     return analysis
 
@@ -61,7 +86,9 @@ def mark_failed(session: Session, message: str) -> SessionAnalysis:
     return analysis
 
 
-def run_and_store(session: Session) -> SessionAnalysis:
+def run_and_store(
+    session: Session, *, apply_quality_gate: bool = True
+) -> SessionAnalysis:
     """Run analysis through FastAPI and store it.
 
     An active session is refused: a moving recording is not a stable analysis
@@ -71,8 +98,13 @@ def run_and_store(session: Session) -> SessionAnalysis:
     if session.status == Session.Status.ACTIVE:
         raise ValueError("Stop the recording before running the analysis.")
 
+    # Repair a stale registry entry before asking for analysis. A completed
+    # recording must not be refused as active because FastAPI missed the stop.
+    telemetry.sync_session(session)
     try:
-        payload = telemetry.run_analysis(str(session.id))
+        payload = telemetry.run_analysis(
+            str(session.id), apply_quality_gate=apply_quality_gate
+        )
     except telemetry.TelemetryError as exc:
         logger.warning("Analysis failed for session %s: %s", session.id, exc)
         return mark_failed(session, str(exc))

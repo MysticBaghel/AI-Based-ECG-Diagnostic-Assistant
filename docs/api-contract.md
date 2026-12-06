@@ -121,6 +121,7 @@ because the two services share an identifier space, not a database.
 | `revoked_devices` | `device_id` UUID **PK**, `reason` text, `revoked_at` timestamptz | section 11 |
 | `analysis_results` | `id` UUID **PK**, `session_id` UUID → `known_sessions`, `version` int, `status` text, `model_version` text, `analysis` JSON, `analyzed_at` timestamptz | versioned DSP + optional inference output; **unique** `(session_id, version)` |
 | `ml_predictions` | `id` UUID **PK**, `session_id` UUID → `known_sessions`, `analysis_result_id` UUID → `analysis_results`, `analysis_version` int, `model_name`, `model_version`, `model_sha256`, `predicted_class`, `predicted_label`, `confidence` double, `quality_score` double, `heart_rate_bpm` double, `window_count` int, `signal_duration_seconds` double, `advisor_provider`, `advice_risk_level`, `ml` JSON, `advice` JSON, `created_at` | one row per analysis run for audit/history; **unique** `analysis_result_id` |
+| `session_annotations` | `session_id` UUID **PK/→** `known_sessions`, `content` text, `filename`, `annotation_kind` `intervals`\|`beats`, `row_count` int, `uploaded_at` timestamptz | optional ground truth for recording-specific evaluation; one file per session |
 
 `device_id` on `sensor_readings`/`ecg_chunks` is copied from the verified token,
 never from the body: a device cannot write data attributed to another device.
@@ -138,17 +139,19 @@ carries the disclaimer.
 {"status": "ok", "service": "fastapi",
  "analysis": {"dsp": "available",
               "inference_available": true,
-              "model_name": "ecg-cnn-physionet2017",
-              "model_version": "1.0.0",
+              "model_name": "ECG five-model pipeline",
+              "model_version": "ecg-multimodel-1.0.0",
               "inference_reason": "",
+              "models": [{"id": "quality", "role": "quality", "available": true}],
               "advisor_provider": "template",
               "advisor_available": true,
               "advisor_reason": ""}}
 ```
 
-`inference_available` is `false` until `ECG_MODEL_PATH` points at a loadable
-checkpoint and the optional ML runtime is installed; `inference_reason` says
-which of those is missing. `advisor_provider` is `template` by default and
+`inference_available` is `false` until at least one model artifact is present
+under `ml/models` and the optional ML runtime is installed; `inference_reason`
+says which of those is missing, and `analysis.models[]` reports every model
+individually with its own reason. `advisor_provider` is `template` by default and
 `api` once a remote AI endpoint is configured.
 
 ```json
@@ -308,66 +311,169 @@ device or simulator payload.
 
 ### `POST /sessions/<session_id>/analysis` — user token
 
-Runs the full pipeline:
+Runs the full five-model pipeline:
 
 1. deterministic DSP measurements + signal quality;
-2. the 1-D CNN classifier (N / A / O / ~) when `ECG_MODEL_PATH` points at a
-   trained `ecg_model.pt`;
-3. the configured AI advisor (`AI_ADVISOR_PROVIDER=template|api|disabled`).
+2. Model 5 (signal quality) first, producing the usable-time mask;
+3. PTB-XL (multi-label morphology) and the rhythm model on clean windows,
+   independently of each other;
+4. one shared R-peak timeline, then PVC and PAC beat classification;
+5. deterministic aggregation, then the configured AI advisor
+   (`AI_ADVISOR_PROVIDER=template|api|disabled`).
 
-Refused with `409` while the session is `active`; stop the recording first.
-Each call stores a new versioned row in `analysis_results` **and** a queryable
-`ml_predictions` row. The response includes:
+The models are loaded from `ml/models` (see `ml/registry.json`). Refused with
+`409` while the session is `active`; stop the recording first. Each call stores
+a new versioned row in `analysis_results` **and** a queryable `ml_predictions`
+row.
+
+The optional JSON body selects the quality-gate policy:
 
 ```json
-{"session_id": "9b2e…", "analysis_version": 1, "status": "completed",
- "signal": {"sample_rate_hz": 200, "sample_count": 2400,
-            "quality": {"score": 100.0, "level": "good", "usable": true,
-                        "reasons": ["No obvious quality problem detected."]}},
- "measurements": {"heart_rate_bpm": 72.9, "rr_intervals_ms": [840.0],
-                  "rr_mean_ms": 823.6, "beats_detected": 15},
- "ml": {"available": true, "model_name": "ecg-cnn-physionet2017",
-        "model_version": "1.0.0", "architecture": "ECGNet-1DCNN",
-        "classes": ["N", "A", "O", "~"],
-        "class_labels": {"N": "Normal rhythm", "A": "Atrial fibrillation pattern",
-                         "O": "Other rhythm", "~": "Noisy / unreadable"},
-        "predicted_class": "N", "predicted_label": "Normal rhythm",
-        "confidence": 0.87,
-        "probabilities": {"N": 0.87, "A": 0.07, "O": 0.04, "~": 0.02},
-        "window_count": 2, "window_seconds": 30.0},
- "advice": {"available": true, "provider": "template",
-            "prompt_version": "ecg-advisor-v1", "risk_level": "low",
-            "case": "N", "headline": "Normal rhythm pattern suggested",
-            "summary": "…", "recommendations": ["…"], "red_flags": ["…"],
-            "confidence_note": "…", "disclaimer": "…",
-            "input": {"schema_version": "ecg-advisor-input/v1", "…": "…"}},
- "findings": ["…"], "limitations": ["…"]}
+{"apply_quality_gate": true}
 ```
 
-`status` is `completed` or `unusable`. Measurements are withheld when quality is
-insufficient. If no checkpoint is configured, `ml.available` is `false`,
-`predicted_class` and `probabilities` are `null`, and `ml.reason` names the
-missing configuration — nothing is fabricated. The `advice.input` object is the
-exact packaged request that a future AI API receives; it contains no raw
-waveform samples and no direct patient identifiers.
+`true` (default) is clinical screening and the only mode allowed for a device
+recording: the quality model runs and gates the four screening models. `false`
+is experimental/simulation mode: the quality model is **not run**, the four
+screening models analyse the complete recording, and the response reports
+`quality_assessed: false` with `quality.status: "not_assessed"`, no score,
+windows or excluded intervals. A request with `false` for a non-simulation
+recording is refused with `422` and `code: "quality_gate_required"`.
+
+The response conforms to `schema_version: unified-analysis/v1`:
+
+```json
+{"session_id": "9b2e…", "analysis_version": 1,
+ "schema_version": "unified-analysis/v1",
+ "pipeline_version": "ecg-multimodel-1.0.0",
+ "status": "completed",              // completed | partial | insufficient_quality | unusable | failed
+ "analysis_mode": "clinical",        // clinical | research_ungated
+ "quality_gate_applied": true,
+ "quality_assessed": true,
+ "recording": {"input_source": "device", "duration_seconds": 60.0,
+               "usable_seconds": 60.0, "usable_percentage": 100.0},
+ "signal": {"sample_rate_hz": 250, "sample_count": 15000,
+            "quality": {"status": "good", "usable": true,
+                        "usable_seconds": 60.0, "unusable_seconds": 0.0,
+                        "usable_regions": [{"start_seconds": 0.0, "end_seconds": 60.0}],
+                        "excluded_regions": [],
+                        "windows": [{"start_seconds": 0.0, "end_seconds": 10.0,
+                                     "noise_score": 0.01, "clean": true}],
+                        "diagnostic_excluded_regions": [],
+                        "gate_applied": true,
+                        "assessed": true,
+                        "source": "model",
+                        "model": {"name": "ECG_Signal_Quality_CNN", "available": true}}},
+ "measurements": {"heart_rate_bpm": 72.9, "heart_rate_min_bpm": 68.0,
+                  "heart_rate_max_bpm": 78.0, "beats_detected": 91,
+                  "beats_analyzed": 89, "rr_mean_ms": 823.6},
+ "abnormality": {"status": "negative", "classes": {
+                    "NORM": {"probability": 0.40, "threshold": 0.3298,
+                             "positive": true, "windows_positive": 6, "windows_total": 6},
+                    "CD": {"probability": 0.73, "threshold": 0.7943, "positive": false}},
+                 "positive_categories": [], "normal_pattern": true,
+                 "lead": "III", "lead_warning": "…", "windows": []},
+ "rhythm": {"status": "afib", "afib_detected": true, "afib_probability": 0.996,
+            "regions": [{"start_seconds": 0.0, "end_seconds": 60.0}],
+            "flagged_percentage_of_analyzed": 100.0, "windows": []},
+ "pvc": {"status": "negative", "count": 0, "burden_percent": 0.0,
+         "analyzed_beats": 89, "beats": []},
+ "pac": {"status": "negative", "count": 0, "burden_percent": 0.0,
+         "analyzed_beats": 89, "beats": []},
+ "beats": {"timeline": [{"beat_index": 1, "sample": 312, "seconds": 1.248,
+                          "timestamp": "2026-12-06T09:00:01.248000+00:00",
+                          "pvc_probability": 0.02, "pac_probability": 0.01,
+                          "classification": "normal", "analyzed": true}],
+           "ambiguous": [], "analyzed_beats": 89, "detected_beats": 91},
+ "models": [{"id": "quality", "role": "quality", "available": true,
+             "version": "1.0", "sha256": "…"}],
+ "unavailable_models": [],
+ "findings": ["…"], "conflicts": [], "quality_limitations": [],
+ "warnings": [], "limitations": ["…"],
+ "model_evaluation": {"available": true, "models": {"rhythm": {"confusion_matrix": [[3474, 105], [557, 1950]], "sample_count": 6086, "…": "…"}}},
+ "recording_evaluation": {"available": false,
+                          "reason": "Recording-specific evaluation unavailable — ground truth annotations required.",
+                          "models": {}},
+ "comparison": {"available": false,
+                "current_mode": "clinical",
+                "reason": "Run the other analysis mode once to compare."},
+ "advice": {"available": true, "provider": "template",
+            "prompt_version": "ecg-advisor-v3", "risk_level": "moderate",
+            "case": "afib", "headline": "…", "summary": "…",
+            "recommendations": ["…"], "red_flags": ["…"],
+            "input": {"schema_version": "ecg-advisor-input/v2", "…": "…"}}}
+```
+
+Rules an integrator can rely on:
+
+* every section has a `status`; `0`, `false` and `[]` are only real measured
+  negatives, never stand-ins for "the model did not run" (PVC/PAC `count` is
+  `null` when unavailable);
+* PTB-XL keeps per-class probabilities and thresholds; `positive_categories`
+  only contains true abnormality superclasses (MI/STTC/CD/HYP), never NORM;
+* a failed or missing model produces `status: "unavailable"` and an overall
+  `partial` analysis, never a negative finding;
+* `analysis.advice.input` contains no raw waveform samples and no direct patient
+  identifiers;
+* old stored analyses still return their legacy `ml`/`ai` block (kept optional
+  in the response for exactly that reason).
 
 `GET /sessions/<session_id>/analysis` returns the latest stored analysis,
 `404` if none has run.
 
+`model_evaluation` is static historical held-out test performance for the
+deployed artifacts (`ml/evaluation.json`), never this recording. When an
+annotation file has been attached with the endpoint below, `recording_evaluation`
+contains the recording-specific matrices and metrics; otherwise it is
+`available: false` with the "ground truth annotations required" reason. The two
+are always reported separately.
+
+`comparison` is present when another stored analysis of the same recording used
+the other quality-gate mode. It contains `quality`, `predictions` and
+`recording_evaluation` keyed by `clinical` / `research_ungated`, plus the
+previous analysis version. It is built from the two stored payloads; no second
+inference implementation exists.
+
+When quality assessment is disabled, `quality.assessed` is false,
+`quality.status` is `not_assessed`, and `quality.windows`,
+`quality.excluded_regions` and `quality.diagnostic_excluded_regions` are empty.
+No cached quality result is reused. `quality.usable_percentage` is the analysis
+coverage (100%); `diagnostic_usable_percentage` is null.
+
+Recording-specific AFib evaluation also reports
+`excluded_positive_seconds` / `excluded_positive_intervals`: annotated AFib time
+that the gate kept out of the analysed regions. Those intervals are reported
+separately and are never added to the confusion matrix as true negatives.
+
+### `PUT /sessions/<session_id>/annotations` — user token, body `text/csv`
+
+Attaches optional ground-truth annotations to a recording before analysis. The
+file is parsed with the same parser as the standalone validation utility:
+
+* intervals: `start_seconds,end_seconds,label` (AFib, quality, morphology);
+* beats: `seconds,label` (PVC/PAC).
+
+Response `200`:
+`{"session_id": "9b2e…", "filename": "gt.csv", "annotation_kind": "intervals",
+"row_count": 12}`. Invalid files return `422`; the size limit is 4 MB.
+`DELETE /sessions/<session_id>/annotations` removes them (`204`). Annotations
+are optional and are not required for a normal analysis.
+
 ### `GET /sessions/<session_id>/ml-predictions` — user token
 
-Returns the stored classification/advisory history for a session, newest first
-(`limit` query parameter, default 50, maximum 200). This is the audit view of
-`ml_predictions`; it can be used to replay the packaged advisor input against a
-different provider later.
+Returns the stored analysis history for a session, newest first (`limit` query
+parameter, default 50, maximum 200), including the queryable projection:
+`pipeline_version`, `quality_status`, `usable_percentage`, `afib_detected`,
+`pvc_count`, `pac_count`, `ambiguous_beat_count` and the advisory outcome. This
+is the audit view of `ml_predictions`.
 
 ### `GET /sessions/<session_id>/analysis/live` — user token
 
 Computes the same DSP measurements from the stored chunks **without persisting a
-version**, and deliberately skips the CNN and the advisor so a 4-second monitor
-poll does not run a model or spend API quota. The response has
-`analysis_version: 0`, `ml.available: false` and `advice.available: false`.
-This is what the live monitor polls; it never creates a duplicate report.
+version**, and deliberately skips the five models and the advisor so a
+4-second monitor poll does not run inference or spend API quota. The response has
+`analysis_version: 0`, every model section `unavailable` with a "live preview"
+reason, and `advice.available: false`. It never creates a duplicate report.
 
 ### `GET /internal/sessions/<session_id>/ecg` — admin token
 
@@ -547,10 +653,11 @@ Cost and limits:
   live frames only to their own viewers. Redis pub/sub is the Phase 7 fix.
 * The token in the WebSocket query string is logged (section 3).
 * No `DELETE` for revocations.
-* DSP and CNN inference run inside the request (off the event loop, in a worker
-  thread). A very long recording can still make the analysis request slow; a
-  queue/worker is the production shape.
-* No classification checkpoint is bundled. When `ECG_MODEL_PATH` is empty, the
-  analysis response explicitly says ML classification is unavailable and
-  contains no class or probability. The deterministic template advisor still
-  returns cautious, non-diagnostic guidance.
+* DSP and five-model inference run inside the request (off the event loop, in a
+  worker thread). A very long recording is bounded by the window/beat caps and
+  can still make the analysis request slow; a queue/worker is the production
+  shape.
+* No model weights are committed. When `ml/models` is empty, every section says
+  `unavailable`, the analysis is `partial`, and no class or probability is
+  fabricated. The deterministic template advisor still returns cautious,
+  non-diagnostic guidance.

@@ -8,7 +8,7 @@ becomes a 500.
 
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -276,14 +276,78 @@ class RevokeDeviceResponse(BaseModel):
 # --- analysis -------------------------------------------------------------
 
 
+class ModelInfo(BaseModel):
+    """Identity and readiness of one of the five models."""
+
+    id: str | None = None
+    role: str | None = None
+    name: str | None = None
+    version: str | None = None
+    sha256: str | None = None
+    available: bool = False
+    reason: str = ""
+    sampling_rate_hz: int | None = None
+    window_seconds: float | None = None
+    threshold: float | None = None
+    thresholds: dict[str, float] | None = None
+    preprocessing_confidence: str | None = None
+    architecture: str | None = None
+    dataset: str | None = None
+
+
+class TimeRegion(BaseModel):
+    """A contiguous span of recording time, with an optional exclusion reason."""
+
+    start_seconds: float
+    end_seconds: float
+    timestamp_start: str | None = None
+    timestamp_end: str | None = None
+    reason: str | None = None
+
+
+class QualityWindow(BaseModel):
+    start_seconds: float
+    end_seconds: float
+    timestamp_start: str | None = None
+    timestamp_end: str | None = None
+    noise_probability: float | None = None
+    noise_score: float | None = None
+    quality_score: float | None = None
+    clean: bool = False
+
+
 class SignalQuality(BaseModel):
+    """The combined quality gate: Model 5's mask plus the DSP checks.
+
+    ``status`` is the authoritative field. ``score``/``level``/``reasons`` keep
+    their historical DSP meaning for older stored analyses; ``source`` says
+    whether the mask came from the model or the DSP fallback.
+    """
+
+    status: str = "unusable"
+    usable: bool = False
     score: float | None = None
     level: str = "unknown"
-    usable: bool = False
     reasons: list[str] = Field(default_factory=list)
     flatline: bool = False
     clipping: bool = False
     missing_samples: int = 0
+    usable_seconds: float = 0.0
+    unusable_seconds: float = 0.0
+    usable_percentage: float = 0.0
+    #: The quality model's own clean fraction; in research mode this differs
+    #: from ``usable_percentage``, which is the analysed coverage.
+    diagnostic_usable_seconds: float | None = None
+    diagnostic_usable_percentage: float | None = None
+    usable_regions: list[TimeRegion] = Field(default_factory=list)
+    excluded_regions: list[TimeRegion] = Field(default_factory=list)
+    #: Present only when the development gate bypass ran.
+    diagnostic_excluded_regions: list[TimeRegion] = Field(default_factory=list)
+    windows: list[QualityWindow] = Field(default_factory=list)
+    model: ModelInfo | None = None
+    source: str = "dsp"
+    gate_applied: bool = True
+    assessed: bool = True
 
 
 class AnalysisSignal(BaseModel):
@@ -297,35 +361,161 @@ class AnalysisSignal(BaseModel):
 
 class AnalysisMeasurements(BaseModel):
     heart_rate_bpm: float | None = None
+    heart_rate_min_bpm: float | None = None
+    heart_rate_max_bpm: float | None = None
     rr_intervals_ms: list[float] = Field(default_factory=list)
     rr_mean_ms: float | None = None
     rr_std_ms: float | None = None
     rmssd_ms: float | None = None
     pnn50_percent: float | None = None
     beats_detected: int = 0
+    beats_analyzed: int | None = None
     r_peak_seconds: list[float] = Field(default_factory=list)
+    r_peak_samples: list[int] = Field(default_factory=list)
+    source: str | None = None
 
 
-class MLResult(BaseModel):
-    """The 1-D CNN outcome, including why it is unavailable when it is."""
+class RecordingInfo(BaseModel):
+    input_source: str = "device"
+    duration_seconds: float = 0.0
+    sample_rate_hz: int | None = None
+    sample_count: int = 0
+    chunks: int = 0
+    analyzed_seconds: float = 0.0
+    usable_seconds: float = 0.0
+    unusable_seconds: float = 0.0
+    usable_percentage: float = 0.0
 
+
+class AbnormalityClass(BaseModel):
+    probability: float | None = None
+    threshold: float | None = None
+    positive: bool = False
+    windows_positive: int = 0
+    windows_total: int = 0
+
+
+class AbnormalityWindow(BaseModel):
+    start_seconds: float
+    end_seconds: float
+    probabilities: dict[str, float] = Field(default_factory=dict)
+    positive_categories: list[str] = Field(default_factory=list)
+
+
+class AbnormalitySection(BaseModel):
+    """Model 1: multi-label PTB-XL patterns. Never reduced to one class."""
+
+    status: str = "unavailable"
     available: bool = False
     reason: str = ""
-    model_name: str | None = None
-    model_version: str | None = None
-    model_sha256: str | None = None
-    architecture: str = "ECGNet-1DCNN"
-    device: str | None = None
-    classes: list[str] = Field(default_factory=list)
-    class_labels: dict[str, str] = Field(default_factory=dict)
-    predicted_class: str | None = None
-    predicted_label: str | None = None
-    confidence: float | None = None
-    probabilities: dict[str, float] | None = None
-    window_count: int = 0
-    window_seconds: float = 0.0
-    signal_duration_seconds: float = 0.0
-    analyzed_at: datetime | None = None
+    model: ModelInfo | None = None
+    classes: dict[str, AbnormalityClass] = Field(default_factory=dict)
+    positive_categories: list[str] = Field(default_factory=list)
+    #: NORM crossed its threshold. Kept separate from `positive_categories`,
+    #: which only contains true abnormality superclasses (MI/STTC/CD/HYP).
+    normal_pattern: bool | None = None
+    windows: list[AbnormalityWindow] = Field(default_factory=list)
+    lead: str | None = None
+    lead_status: str | None = None
+    lead_verified: bool | None = None
+    reliability: str | None = None
+    amplitude: dict[str, Any] | None = None
+    lead_warning: str | None = None
+
+
+class RhythmWindow(BaseModel):
+    start_seconds: float
+    end_seconds: float
+    afib_probability: float | None = None
+    positive: bool = False
+    threshold: float | None = None
+
+
+class RhythmSection(BaseModel):
+    status: str = "unavailable"
+    available: bool = False
+    reason: str = ""
+    afib_detected: bool | None = None
+    afib_probability: float | None = None
+    coverage_percentage: float | None = None
+    coverage_limited: bool = False
+    coverage_reason: str | None = None
+    model: ModelInfo | None = None
+    windows: list[RhythmWindow] = Field(default_factory=list)
+    regions: list[TimeRegion] = Field(default_factory=list)
+    flagged_seconds: float = 0.0
+    flagged_percentage_of_analyzed: float = 0.0
+    note: str | None = None
+
+
+class BeatEvent(BaseModel):
+    beat_index: int
+    sample: int
+    source_sample: int | None = None
+    seconds: float
+    timestamp: str | None = None
+    probability: float | None = None
+    threshold: float | None = None
+    classification: str | None = None
+    quality: str | None = None
+
+
+class BeatSection(BaseModel):
+    """Models 3/4: one binary section per beat model. ``count`` is null when
+    the model could not run - it is never zero as a stand-in for missing data."""
+
+    status: str = "unavailable"
+    available: bool = False
+    reason: str = ""
+    model: ModelInfo | None = None
+    count: int | None = None
+    burden_percent: float | None = None
+    analyzed_beats: int | None = None
+    ambiguous_beats: int | None = None
+    beats: list[BeatEvent] = Field(default_factory=list)
+    afib_context_note: str | None = None
+
+
+class TimelineBeat(BaseModel):
+    beat_index: int
+    sample: int
+    source_sample: int | None = None
+    seconds: float
+    timestamp: str | None = None
+    rr_previous_s: float | None = None
+    rr_next_s: float | None = None
+    quality: str | None = None
+    analyzed: bool = False
+    reason: str = ""
+    pvc_probability: float | None = None
+    pvc_positive: bool | None = None
+    pvc_threshold: float | None = None
+    pac_probability: float | None = None
+    pac_positive: bool | None = None
+    pac_threshold: float | None = None
+    pac_reliability: str | None = None
+    classification: str | None = None
+
+
+class AmbiguousBeat(BaseModel):
+    beat_index: int
+    seconds: float
+    pvc_probability: float | None = None
+    pac_probability: float | None = None
+    reason: str = "both_models_positive"
+
+
+class BeatsSection(BaseModel):
+    timeline: list[TimelineBeat] = Field(default_factory=list)
+    ambiguous: list[AmbiguousBeat] = Field(default_factory=list)
+    analyzed_beats: int = 0
+    detected_beats: int = 0
+
+
+class UnavailableModel(BaseModel):
+    role: str
+    id: str | None = None
+    reason: str = ""
 
 
 class AdviceResult(BaseModel):
@@ -347,47 +537,98 @@ class AdviceResult(BaseModel):
     disclaimer: str = ""
     input: dict = Field(default_factory=dict)
     latency_ms: int | None = None
+    fallback_reason: str | None = None
+
+
+class AnalysisRunRequest(BaseModel):
+    """Options for one analysis run.
+
+    Quality gating is mandatory for clinical screening. ``apply_quality_gate``
+    may only be false for a simulator/CSV research recording; the endpoint
+    refuses it for a device recording.
+    """
+
+    apply_quality_gate: bool = True
 
 
 class AnalysisResponse(BaseModel):
+    """The unified analysis contract consumed by Django, React and the PDF.
+
+    ``ml``/``ai`` exist only so an analysis stored before the five-model
+    integration still renders instead of losing its old block; new analyses do
+    not populate them.
+    """
+
     session_id: uuid.UUID
     analysis_version: int
-    status: Literal["completed", "unusable", "failed"]
+    schema_version: str = ""
+    pipeline_version: str = ""
+    status: Literal[
+        "completed", "partial", "insufficient_quality", "unusable", "failed"
+    ]
+    analysis_mode: Literal["clinical", "research_ungated"] = "clinical"
+    quality_gate_applied: bool = True
+    quality_assessed: bool = True
     analyzed_at: datetime
+    #: Wall-clock cost of the pipeline; useful for capacity planning.
+    analysis_duration_seconds: float | None = None
+    recording: RecordingInfo = Field(default_factory=RecordingInfo)
     signal: AnalysisSignal
     measurements: AnalysisMeasurements
-    #: Defaults keep analyses stored before the CNN/advisory integration
-    #: readable: they return an explicit unavailable block instead of a 500.
-    ml: MLResult = Field(default_factory=MLResult)
-    advice: AdviceResult = Field(default_factory=AdviceResult)
+    abnormality: AbnormalitySection = Field(default_factory=AbnormalitySection)
+    rhythm: RhythmSection = Field(default_factory=RhythmSection)
+    pvc: BeatSection = Field(default_factory=BeatSection)
+    pac: BeatSection = Field(default_factory=BeatSection)
+    beats: BeatsSection = Field(default_factory=BeatsSection)
+    models: list[ModelInfo] = Field(default_factory=list)
+    unavailable_models: list[UnavailableModel] = Field(default_factory=list)
     findings: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    quality_limitations: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
-    #: provenance for a recording produced by the built-in simulator; absent
-    #: for a patient recording
+    #: Historical held-out test evaluation (static, from ml/evaluation.json).
+    model_evaluation: dict[str, Any] = Field(default_factory=dict)
+    #: Evaluation against this recording's annotations, when one was attached.
+    recording_evaluation: dict[str, Any] = Field(default_factory=dict)
+    #: Gated/ungated comparison when the other mode has been run before.
+    comparison: dict[str, Any] = Field(default_factory=dict)
+    advice: AdviceResult = Field(default_factory=AdviceResult)
     simulation: dict | None = None
+    #: legacy blocks, readable but never written by the current pipeline
+    ml: dict | None = None
+    ai: dict | None = None
 
 
 class MLPredictionRecord(BaseModel):
-    """One stored classification + advisory run, for audit and history."""
+    """One stored five-model analysis run, for audit and history."""
 
     id: uuid.UUID
     session_id: uuid.UUID
     analysis_version: int
     created_at: datetime
+    pipeline_version: str | None = None
     model_name: str | None = None
     model_version: str | None = None
     model_sha256: str | None = None
     predicted_class: str | None = None
     predicted_label: str | None = None
     confidence: float | None = None
+    quality_status: str | None = None
     quality_score: float | None = None
+    usable_percentage: float | None = None
     heart_rate_bpm: float | None = None
+    afib_detected: bool | None = None
+    afib_probability: float | None = None
+    pvc_count: int | None = None
+    pac_count: int | None = None
+    ambiguous_beat_count: int | None = None
     window_count: int = 0
     signal_duration_seconds: float | None = None
     advisor_provider: str | None = None
     advice_risk_level: str | None = None
-    ml: MLResult = Field(default_factory=MLResult)
-    advice: AdviceResult = Field(default_factory=AdviceResult)
+    ml: dict = Field(default_factory=dict)
+    advice: dict = Field(default_factory=dict)
 
 
 class MLPredictionListResponse(BaseModel):
@@ -464,6 +705,17 @@ class InternalECGResponse(BaseModel):
     chunks: list[InternalECGChunk]
 
 
+class InternalECGSummaryResponse(BaseModel):
+    """Cheap recording facts Django needs when it closes a session."""
+
+    session_id: uuid.UUID
+    sample_rate_hz: int | None
+    sample_count: int
+    chunk_count: int
+    duration_seconds: float
+    last_sample_time: datetime | None
+
+
 class AnalysisStatusResponse(BaseModel):
     available: bool
     dsp: str = "deterministic"
@@ -476,11 +728,26 @@ class AnalysisStatusResponse(BaseModel):
 
 
 __all__ = [
+    "AbnormalityClass",
+    "AbnormalitySection",
+    "AbnormalityWindow",
     "AdviceResult",
+    "AmbiguousBeat",
     "AnalysisMeasurements",
     "AnalysisResponse",
     "AnalysisSignal",
     "AnalysisStatusResponse",
+    "BeatEvent",
+    "BeatSection",
+    "BeatsSection",
+    "ModelInfo",
+    "QualityWindow",
+    "RecordingInfo",
+    "RhythmSection",
+    "RhythmWindow",
+    "TimeRegion",
+    "TimelineBeat",
+    "UnavailableModel",
     "ECGChunkRequest",
     "ECGChunkListResponse",
     "ECGChunkResponse",
@@ -488,10 +755,10 @@ __all__ = [
     "ECGChunkView",
     "InternalECGChunk",
     "InternalECGResponse",
+    "InternalECGSummaryResponse",
     "MAX_PAYLOAD_BYTES",
     "MLPredictionListResponse",
     "MLPredictionRecord",
-    "MLResult",
     "ReadingsResponse",
     "RevokeDeviceRequest",
     "RevokeDeviceResponse",
@@ -510,3 +777,12 @@ __all__ = [
     "SimulationStartRequest",
     "SimulationStatusResponse",
 ]
+
+
+class AnnotationStatus(BaseModel):
+    """What the server accepted from an optional ground-truth annotation CSV."""
+
+    session_id: uuid.UUID
+    filename: str | None = None
+    annotation_kind: Literal["intervals", "beats"]
+    row_count: int

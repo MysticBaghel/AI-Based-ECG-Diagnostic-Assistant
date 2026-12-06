@@ -26,7 +26,7 @@ DISCLAIMER = (
 BASE_LIMITATIONS = [
     "Single-lead ECG; rhythm and morphology assessment is limited compared with a clinical ECG.",
     "Signal processing can fail on noisy, clipped, flat or very short recordings; measurements are withheld when quality is insufficient.",
-    "The 4-class 1-D CNN (N / A / O / ~) is an experimental screening classifier. Its output is not a diagnosis and has not been validated for clinical use in this deployment.",
+    "The five ECG models are experimental screening classifiers. Their output is not a diagnosis and has not been validated for clinical use in this deployment.",
     "The AI advisory is generated from the stored measurements and classifier output. It is a screening aid that requires clinical interpretation.",
     "This report does not replace review by a qualified clinician.",
 ]
@@ -42,8 +42,13 @@ def _iso(value) -> str:
     return value.astimezone(dt_timezone.utc).isoformat()
 
 
-def _decimate(samples: list[float], limit: int = 4000) -> list[float]:
-    """Bound the stored snapshot so a long recording does not bloat the row."""
+def _decimate(samples: list[float], limit: int = 12000) -> list[float]:
+    """Bound the stored snapshot, keeping enough resolution for ECG strips.
+
+    12000 samples is 100 Hz over a 120 s recording and 200 Hz over 60 s, which
+    preserves QRS morphology in a 10 s printed strip without storing every raw
+    sample in the report snapshot.
+    """
     if len(samples) <= limit:
         return samples
     stride = len(samples) / limit
@@ -164,10 +169,33 @@ def _payload(session: Session, report: Report | None, version: int) -> dict:
     measurements = snapshot.get("measurements") or {}
     samples, rate, duration = _waveform(session)
 
+    # Unified five-model sections. An old snapshot does not carry these keys,
+    # so an absent value stays empty here and the PDF renders it as "not
+    # available" rather than inventing a negative finding.
+    recording = snapshot.get("recording") or {}
+    abnormality = snapshot.get("abnormality") or {}
+    rhythm = snapshot.get("rhythm") or {}
+    pvc = snapshot.get("pvc") or {}
+    pac = snapshot.get("pac") or {}
+    beats = snapshot.get("beats") or {}
+    models = snapshot.get("models") or []
+    unavailable_models = snapshot.get("unavailable_models") or []
+    conflicts = snapshot.get("conflicts") or []
+    quality_limitations = snapshot.get("quality_limitations") or []
+    warnings = snapshot.get("warnings") or []
+
     # Prefer the compute service's limitations (which already cover the
     # single-lead and validation caveats) over duplicating them with the local
     # fallback list.
     limitations = list(snapshot.get("limitations") or BASE_LIMITATIONS)
+
+    # The unified pipeline writes its findings itself. Only older snapshots,
+    # which have no `findings` list, are rebuilt from `ml`/`ai` here.
+    snapshot_findings = snapshot.get("findings")
+    if isinstance(snapshot_findings, list):
+        findings = [str(item) for item in snapshot_findings]
+    else:
+        findings = _findings(snapshot)
 
     return {
         "application": "AI-Based ECG Diagnostic Assistant",
@@ -175,6 +203,15 @@ def _payload(session: Session, report: Report | None, version: int) -> dict:
         "version": version,
         "generated_at": _iso(timezone.now()),
         "analysis_status": analysis.status,
+        "status": snapshot.get("status") or analysis.status,
+        "analysis_mode": snapshot.get("analysis_mode") or "clinical",
+        "quality_gate_applied": snapshot.get("quality_gate_applied", True),
+        "quality_assessed": snapshot.get(
+            "quality_assessed",
+            snapshot.get("analysis_mode") != "research_ungated",
+        ),
+        "schema_version": str(snapshot.get("schema_version") or ""),
+        "pipeline_version": str(snapshot.get("pipeline_version") or ""),
         "patient": {
             "full_name": session.patient.full_name,
             "patient_id": session.patient.patient_id,
@@ -195,16 +232,40 @@ def _payload(session: Session, report: Report | None, version: int) -> dict:
             "duration_seconds": session.duration_seconds,
             "sample_rate_hz": rate or session.sample_rate_hz,
         },
+        "recording": recording,
         "signal": {
             **signal,
             "sample_rate_hz": rate or signal.get("sample_rate_hz"),
             "duration_seconds": duration or signal.get("duration_seconds"),
         },
         "measurements": measurements,
+        "abnormality": abnormality,
+        "rhythm": rhythm,
+        "pvc": pvc,
+        "pac": pac,
+        "beats": beats,
+        "models": models,
+        "unavailable_models": unavailable_models,
         "ml": ml,
         "advice": advice,
-        "findings": _findings(snapshot),
+        "simulation": snapshot.get("simulation"),
+        "findings": findings,
+        "conflicts": conflicts,
+        "quality_limitations": quality_limitations,
+        "warnings": warnings,
         "limitations": limitations,
+        "comparison": snapshot.get("comparison") or {},
+        "model_evaluation": snapshot.get("model_evaluation") or {},
+        "recording_evaluation": snapshot.get("recording_evaluation")
+        or {
+            "available": False,
+            "reason": (
+                "Recording-specific evaluation unavailable - ground truth "
+                "annotations required."
+            ),
+            "models": {},
+        },
+        "analyzed_at": snapshot.get("analyzed_at") or _iso(timezone.now()),
         "waveform_samples": samples,
         "disclaimer": DISCLAIMER,
     }

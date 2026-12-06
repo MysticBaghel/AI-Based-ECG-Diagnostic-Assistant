@@ -1,124 +1,125 @@
-# ECG 1-D CNN classifier
+# ECG models — five exported Keras artifacts
 
-This folder contains the model definition and the Colab training notebook. The
-FastAPI runtime copies the same preprocessing and architecture in
-`backend/fastapi/app/ml/ecg_cnn.py`; the two must stay in sync.
+This folder is a **registry plus a deployment step**, not a training project.
+The five models were trained separately; nothing here retrains them.
 
 ```
 ml/
-  ecg_core.py          preprocessing + ECGNet + predict/load_model (shared with Colab)
-  ecg_train.ipynb      PhysioNet/CinC 2017 training notebook (N / A / O / ~)
+  registry.json        committed facts: files, sha256, sampling rates, windows,
+                       thresholds, class order, normalization, metrics
+  models/              extracted .keras artifacts (gitignored, 26 MB total)
   README.md            this file
-  ecg_model.pt         NOT in the repository - export it from the notebook
 ```
 
-## 1. Export the checkpoint
-
-Run `ecg_train.ipynb` on a GPU runtime. The final cell saves:
-
-```python
-torch.save({
-    "state_dict": best_state,
-    "classes": ["N", "A", "O", "~"],
-    "fs": 300,
-    "win": 9000,
-    "name": "ecg-cnn-physionet2017",   # optional, recommended
-    "version": "1.0.0",                # optional, recommended
-}, "ecg_model.pt")
-```
-
-Copy the file into this folder (`ml/ecg_model.pt`) or anywhere the API can read.
-
-## 2. Install the optional ML runtime
-
-The telemetry API starts without PyTorch; the classifier reports itself as
-unavailable until the runtime and a checkpoint are present.
+The artifacts are unpacked from the ZIPs at the project root:
 
 ```bash
-cd backend/fastapi
-
-# Option A - simplest (PyTorch may pull CUDA libraries on Linux):
-.venv/bin/pip install -r requirements-ml.txt
-
-# Option B - CPU-only, much smaller:
-.venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-.venv/bin/pip install numpy==2.2.6 scipy==1.15.3
+python scripts/prepare_models.py          # extract + verify sha256
+python scripts/prepare_models.py --check  # verify only
+python scripts/prepare_models.py --force  # re-extract
 ```
 
-## 3. Point the API at the checkpoint
+`ml/registry.json` is the single source of truth. FastAPI reads every window
+length, sampling frequency, threshold, class order and normalization value from
+it — there is no second copy in Python.
 
-In the repository-root `.env`:
+## The five models
 
-```dotenv
-ECG_MODEL_PATH=ml/ecg_model.pt
-ECG_MODEL_DEVICE=cpu          # or cuda / mps
-ECG_MAX_WINDOWS=8             # cap the CNN passes per analysis
+| id | role | artifact | input | output | rate | window | threshold |
+|---|---|---|---|---|---|---|---|
+| `ptbxl` | abnormality (multi-label) | `ptbxl/ecg_model.keras` | `(1000, 1)` | 5 sigmoid probabilities | 100 Hz | 10 s | per class: NORM 0.330, MI 0.615, STTC 0.496, CD 0.794, HYP 0.722 |
+| `rhythm` | AFib rhythm | `rhythm/rhythm_model.keras` | `(3000, 1)` | 1 sigmoid (AFIB) | 100 Hz | 30 s | 0.0678 |
+| `pvc` | beat classification | `pvc/pvc_model.keras` | `(250,1)` + 10 RR | 1 sigmoid | 250 Hz | 250 samples (100 before / 150 after R) | 0.6280 |
+| `pac` | beat classification | `pac/pac_model.keras` | `(250,1)` + 10 RR | 1 sigmoid | 250 Hz | 250 samples (100 / 150) | 0.5217 |
+| `quality` | signal-quality gate | `quality/quality_model.keras` | `(2500, 1)` | 1 sigmoid (noise) | 250 Hz | 10 s | 0.5265 (quality = 1 − noise) |
+
+All five are Keras 3 models saved by Keras 3.13.2 and loaded with
+`tensorflow-cpu==2.22.0` (Keras 3.16). Every one already applies its own output
+activation: **do not apply sigmoid or softmax again**, and do not argmax the
+PTB-XL probabilities.
+
+### Preprocessing, exactly as the artifacts declare
+
+* `ptbxl`: resample to 100 Hz, global z-score with the recorded dataset
+  `mean=0.00022546` / `std=0.15997`, 10 s windows. The config declares **no
+  filter**; the brief's training code was not shipped, so this is labelled
+  `preprocessing_confidence: inferred`.
+* `rhythm`: 4th-order 0.5–40 Hz Butterworth band-pass **at the acquisition
+  rate**, then resample to 100 Hz, then per-window median/MAD with ε=1e-6,
+  clipped to ±10. Filtering after resampling was the old mismatch; the
+  production order is now covered by `tests/test_ml_parity.py`.
+* `pvc` / `pac`: resample to 250 Hz, 4th-order 0.5–45 Hz band-pass, per-beat
+  median/MAD with ε=1e-6, clipped to ±10, plus 10 RR features standardized with
+  each model's own scaler. `rr_difference` is next−previous, local history ends
+  on the current previous RR, and local heart rate is
+  `60 / (local_median + 1e-6)`. The training notebooks were not shipped, so the
+  RR formula definitions remain labelled `inferred`.
+* `quality`: resample to 250 Hz, **no filter** (deliberately: filtering would
+  hide artifacts the model exists to detect), per-window median/MAD with
+  `scale=1.4826`, clipped to ±20.
+
+Anything labelled `inferred` is surfaced in the analysis `warnings` so a reader
+knows it was not read from a training script. If the original training code
+becomes available, update `registry.json` and flip the flag.
+
+The deployed thresholds are never replaced with 0.5. The rhythm threshold is
+0.0678 because that is what the exported AFib V2 config selected.
+
+## How FastAPI uses the models
+
+```
+app/ml/registry.py    registry + sha256 verification + availability
+app/ml/runtime.py     lazy TensorFlow load, one warm-up, per-model error isolation
+app/ml/quality.py     Model 5 → usable/excluded regions (the gate for everything)
+app/ml/beats.py       the shared R-peak timeline, beat windows, RR features
+app/ml/predictors.py  Model 1/2/3/4 inference
+app/ml/aggregate.py   deterministic findings, conflicts, burdens, status
+app/ml/evaluation.py  static, verified held-out evaluation from ml/evaluation.json
 ```
 
-Relative paths are tried from the process working directory and then from the
-repository root, so `ECG_MODEL_PATH=ml/ecg_model.pt` works whether uvicorn is
-started from `backend/fastapi` or from the repository root. An absolute path is
-still the least surprising choice:
+`ml/evaluation.json` is generated by `scripts/build_evaluation.py` from the
+`test_predictions.npz` / `evaluation.csv` files inside the original archives. It
+contains the binary confusion matrices that can be recomputed exactly, and
+explicitly marks the PTB-XL matrix unavailable because that archive did not
+export predictions.
 
-```dotenv
-ECG_MODEL_PATH=/home/you/Projects/AI-Based-ECG-Diagnostic-Assistant/ml/ecg_model.pt
-```
-
-Restart FastAPI, then check:
+## Validating a recording
 
 ```bash
-curl http://127.0.0.1:8001/health
-# analysis.inference_available should be true
+backend/fastapi/.venv/bin/python scripts/validate_ml.py \
+    --csv recording.csv --model all --json results.json
+backend/fastapi/.venv/bin/python scripts/validate_ml.py \
+    --csv recording.csv --ground-truth annotations.csv --model all --compare-gating
 ```
 
-## 4. How the pipeline uses it
+The utility uses the production pipeline and loaders, not a second inference
+implementation. It runs without Django or the frontend.
 
-`POST /sessions/<id>/analysis`:
+The quality gate runs first; downstream models only see windows and beats fully
+inside a clean region. Missing files, hash mismatches, a missing TensorFlow
+install or a failed load are reported per model and never converted into a
+negative finding.
 
-1. `app/dsp.py` validates the chunks and computes heart rate, RR intervals and
-   signal quality.
-2. `app/analysis.py` joins the raw samples into one trace and calls
-   `app/inference.py`.
-3. `app/ml/ecg_cnn.py` resamples to 300 Hz, applies the 0.5-40 Hz band-pass,
-   z-scores, scores up to `ECG_MAX_WINDOWS` 30-second windows and averages the
-   softmax.
-4. The result (classes, predicted label, probabilities, confidence, window
-   count, model name/version/SHA-256) is stored in
-   `analysis_results.analysis` and in the queryable `ml_predictions` table.
-5. `app/ai/advisory.py` packages the measurements + classification into the
-   advisor input contract and calls the configured provider.
-6. The advisory is stored alongside the analysis and rendered in the UI, the
-   report PDF and `GET /sessions/<id>/ml-predictions`.
+Prefer the abbreviated flow:
 
-The live monitor (`GET .../analysis/live`) deliberately skips the CNN and the
-advisor so a 4-second poll does not run a model or spend API quota.
+```
+python scripts/prepare_models.py
+pip install -r backend/fastapi/requirements-ml.txt
+curl http://127.0.0.1:8001/health   # analysis.models[*].available
+```
 
-## 5. Classes and labels
+## Replacing a model later
 
-| Code | Label | Meaning |
-| --- | --- | --- |
-| `N` | Normal rhythm | Predominantly normal rhythm pattern |
-| `A` | Atrial fibrillation pattern | Pattern associated with AF |
-| `O` | Other rhythm | Neither normal nor AF |
-| `~` | Noisy / unreadable | Model cannot classify reliably |
+1. Export a new `.keras` with the same input/output contract.
+2. Put it in `ml/models/<id>/` (or update `artifact`/`sha256`).
+3. Update `ml/registry.json` with the new hash, thresholds and metrics.
+4. Restart FastAPI and check `/health`.
 
-The model is a **screening aid**, not a diagnosis. The API never invents a
-class or probability when the checkpoint is missing, malformed or the signal is
-unusable; it returns `available: false` with a reason.
+Bump `pipeline_version` when a stored analysis would otherwise be ambiguous.
 
-## 6. Replacing the model later
+## What these models are not
 
-Any checkpoint with the same `ECGNet` state-dict keys and a `classes` list works.
-If the architecture changes, update `app/ml/ecg_cnn.py` and the training
-notebook together, then bump the model `version` so stored analyses remain
-traceable.
-
-## 7. Troubleshooting
-
-| Symptom | Cause |
-| --- | --- |
-| `PyTorch is not installed` | Install `backend/fastapi/requirements-ml.txt`. |
-| `configured ECG model file was not found` | `ECG_MODEL_PATH` is wrong or relative to a different working directory. |
-| `does not match the ECGNet 1-D CNN architecture` | The checkpoint was saved from a different model class. |
-| `inference_available: false` in `/health` | Check `analysis.inference_reason`; it names the exact failure. |
-| Predictions look random | The checkpoint is untrained or was trained for a different sampling rate/class order. |
+They are experimental screening models trained on single-lead data from
+PTB-XL, MIT-BIH AFDB, MIT-BIH Arrhythmia, Icentia11k and the MIT-BIH Noise
+Stress Test database. None is clinically validated, and the report must always
+say that a qualified clinician interprets the recording.

@@ -1,0 +1,353 @@
+{
+  "schema_version": "unified-analysis/v1",
+  "pipeline_version": "ecg-multimodel-1.0.0",
+  "artifact_root": "ml/models",
+  "notes": [
+    "Every value here was read from the exported artifact (config.json inside the ZIP or the .keras graph), not from the training brief.",
+    "preprocessing_confidence='config' means the value came from the model's own config.json.",
+    "preprocessing_confidence='inferred' means the training code was not shipped with the artifact; the value follows the documented training pipeline and the result carries this flag.",
+    "The rhythm filter is applied at the acquisition rate before resampling to 100 Hz, matching the AFib V2 training pipeline (raw 250 Hz -> 0.5-40 Hz band-pass -> 100 Hz -> 30 s window).",
+    "The PVC config string 'original_softmax_v_class_score' does not match the exported graph: the exported head is a sigmoid Dense(1) named pvc_score and is not dense_4[:,1]. Inference uses pvc_score with the artifact threshold.",
+    "The RR feature names and scaler come from each beat artifact; the formulas are recorded in rr_features and applied per model with that model's own scaler.",
+    "The rhythm window stride (15 s) is not present in the exported config; it is recorded with stride_source='inferred' and is not treated as notebook-verified."
+  ],
+  "models": [
+    {
+      "id": "ptbxl",
+      "role": "abnormality",
+      "name": "PTBXL_LeadIII_ResNet1D",
+      "version": "1.0.0",
+      "phase": "1",
+      "dataset": "PTB-XL 1.0.3",
+      "architecture": "1D ResNet (residual CNN)",
+      "archive": "PTBXL_LeadIII_Model.zip",
+      "artifact": "ecg_model.keras",
+      "sha256": "79bc7d8aab32c827454b66a1eacdf8a5276a827442c921b60201cb5e770efa22",
+      "sampling_rate_hz": 100,
+      "window_samples": 1000,
+      "window_seconds": 10,
+      "stride_seconds": 10,
+      "lead": "III",
+      "units": "mV",
+      "classes": [
+        "NORM",
+        "MI",
+        "STTC",
+        "CD",
+        "HYP"
+      ],
+      "classification": "multi_label",
+      "activation": "sigmoid",
+      "output_type": "probabilities",
+      "thresholds": {
+        "NORM": 0.32982173562049866,
+        "MI": 0.6152400374412537,
+        "STTC": 0.4955289959907532,
+        "CD": 0.7943341135978699,
+        "HYP": 0.7216801643371582
+      },
+      "normalization": {
+        "method": "global_zscore",
+        "mean": 0.00022545602405443788,
+        "std": 0.15997246907783508
+      },
+      "filter": null,
+      "preprocessing_confidence": "inferred",
+      "requires_r_peak_detection": false,
+      "metrics": {
+        "auroc_macro": 0.7843817199111843,
+        "average_precision_macro": 0.5656098607477844
+      }
+    },
+    {
+      "id": "rhythm",
+      "role": "rhythm",
+      "name": "ECG_Rhythm_Model_V2",
+      "version": "2.0",
+      "phase": "2",
+      "dataset": "MIT-BIH AFDB",
+      "architecture": "Residual CNN + BiGRU",
+      "archive": "ECG_Rhythm_Model_V2.zip",
+      "artifact": "rhythm_model.keras",
+      "sha256": "4d029110a004feca2f8bed20a59f557d2017e5d0f18fbfc45ca6d602d4d950c1",
+      "sampling_rate_hz": 100,
+      "window_samples": 3000,
+      "window_seconds": 30,
+      "stride_seconds": 15,
+      "classes": [
+        "NON_AF",
+        "AFIB"
+      ],
+      "positive_class": "AFIB",
+      "classification": "binary",
+      "activation": "sigmoid",
+      "threshold": 0.06776470690965652,
+      "filter": {
+        "type": "bandpass",
+        "low_hz": 0.5,
+        "high_hz": 40.0,
+        "order": 4,
+        "applied_at_hz": "acquisition",
+        "resample_after_filter": true
+      },
+      "normalization": {
+        "method": "median_mad",
+        "scale": 1.4826,
+        "epsilon": 1e-06,
+        "clip": [
+          -10.0,
+          10.0
+        ]
+      },
+      "preprocessing_confidence": "config",
+      "requires_r_peak_detection": false,
+      "metrics": {
+        "auroc": 0.9782141158709232,
+        "average_precision": 0.9655784811407631,
+        "balanced_accuracy": 0.8742421471347118,
+        "accuracy": 0.8912257640486362,
+        "sensitivity": 0.7778220981252493,
+        "specificity": 0.9706621961441744
+      },
+      "stride_source": "inferred (not present in exported config)"
+    },
+    {
+      "id": "pvc",
+      "role": "pvc",
+      "name": "ECG_PVC_Classifier",
+      "version": "1.0",
+      "phase": "3A",
+      "dataset": "MIT-BIH Arrhythmia Database",
+      "architecture": "Multi-scale residual CNN + RR network",
+      "archive": "ECG_PVC_Model.zip",
+      "artifact": "pvc_model.keras",
+      "sha256": "6b6a2abd3dd3aaf93e852a291c79a4bd42b69224a362e83cdafaf1bf257fec8f",
+      "sampling_rate_hz": 250,
+      "window_samples": 250,
+      "pre_r_samples": 100,
+      "post_r_samples": 150,
+      "classes": [
+        "NON_V",
+        "V"
+      ],
+      "positive_class": "V",
+      "classification": "binary",
+      "activation": "sigmoid",
+      "output_name": "pvc_score",
+      "threshold": 0.6280054450035095,
+      "filter": {
+        "type": "bandpass",
+        "low_hz": 0.5,
+        "high_hz": 45.0,
+        "order": 4,
+        "applied_at_hz": "model"
+      },
+      "normalization": {
+        "method": "median_mad",
+        "scale": 1.4826,
+        "epsilon": 1e-06,
+        "clip": [
+          -10.0,
+          10.0
+        ]
+      },
+      "rr_features": {
+        "features": [
+          "previous_rr",
+          "next_rr",
+          "local_mean_rr",
+          "local_median_rr",
+          "local_std_rr",
+          "previous_relative_rr",
+          "next_relative_rr",
+          "rr_ratio",
+          "rr_difference",
+          "local_heart_rate"
+        ],
+        "mean": [
+          0.7476029741734824,
+          0.7486302377581331,
+          0.7475696327513703,
+          0.7385334196973203,
+          0.0759715608005207,
+          1.0136125905665234,
+          1.0189894776322765,
+          1.0269130759377239,
+          0.001027263504413852,
+          85.49200228949299
+        ],
+        "scale": [
+          0.5714359042578755,
+          0.5711244651590618,
+          0.24493980994828518,
+          0.16845261739088768,
+          0.5107627048892289,
+          0.48768045173448393,
+          0.5606738403542988,
+          0.3741322007579542,
+          0.7684620803187747,
+          19.562338441671063
+        ],
+        "history_beats": 10,
+        "epsilon": 1e-06
+      },
+      "preprocessing_confidence": "inferred",
+      "requires_r_peak_detection": true,
+      "metrics": {
+        "auroc": 0.9942882513266368,
+        "average_precision": 0.9653462881960041,
+        "balanced_accuracy": 0.9550235047111332,
+        "accuracy": 0.9878198746852491,
+        "sensitivity": 0.9171788118232368,
+        "specificity": 0.9928681975990296,
+        "precision": 0.9018705035971223,
+        "f1": 0.9094602437608822
+      },
+      "window_seconds": 1.0,
+      "stride_seconds": 1.0
+    },
+    {
+      "id": "pac",
+      "role": "pac",
+      "name": "ECG_PAC_Classifier_V2",
+      "version": "2.0",
+      "phase": "3B",
+      "dataset": "Icentia11k",
+      "architecture": "Multi-scale residual 1D CNN + RR feature MLP",
+      "archive": "ECG_PAC_Model_V2.zip",
+      "artifact": "pac_model.keras",
+      "sha256": "6574e52b026ba9743654d062f38a05f4c0d0ee8f1713233ecd98201d8fa104bf",
+      "sampling_rate_hz": 250,
+      "window_samples": 250,
+      "pre_r_samples": 100,
+      "post_r_samples": 150,
+      "classes": [
+        "NON_PAC",
+        "PAC"
+      ],
+      "positive_class": "PAC",
+      "classification": "binary",
+      "activation": "sigmoid",
+      "output_name": "pac_score",
+      "threshold": 0.5217281579971313,
+      "filter": {
+        "type": "bandpass",
+        "low_hz": 0.5,
+        "high_hz": 45.0,
+        "order": 4,
+        "applied_at_hz": "model"
+      },
+      "normalization": {
+        "method": "median_mad",
+        "scale": 1.4826,
+        "epsilon": 1e-06,
+        "clip": [
+          -10.0,
+          10.0
+        ]
+      },
+      "rr_features": {
+        "features": [
+          "previous_rr",
+          "next_rr",
+          "local_mean_rr",
+          "local_median_rr",
+          "local_std_rr",
+          "previous_relative_rr",
+          "next_relative_rr",
+          "rr_ratio",
+          "rr_difference",
+          "local_heart_rate"
+        ],
+        "mean": [
+          0.8805926508572246,
+          0.9137283037339392,
+          0.8943295779598157,
+          0.8859690224124944,
+          0.08881698353407955,
+          0.9830821466851131,
+          1.0226510905676258,
+          0.9833482280132176,
+          0.033135653024403994,
+          72.38766788092329
+        ],
+        "scale": [
+          1.5607603602413196,
+          1.5797621001116928,
+          1.0072562129621365,
+          0.7322030722528948,
+          1.0279836339592718,
+          0.5259299916989086,
+          0.5939708961889452,
+          0.6145194355118997,
+          1.6379686283189672,
+          15.9920879577258
+        ],
+        "history_beats": 10,
+        "epsilon": 1e-06
+      },
+      "preprocessing_confidence": "inferred",
+      "requires_r_peak_detection": true,
+      "metrics": {
+        "auroc": 0.9639527406616968,
+        "average_precision": 0.5307963150363832,
+        "balanced_accuracy": 0.7611387255297763,
+        "accuracy": 0.9831430155945087,
+        "sensitivity": 0.5307957753842937,
+        "specificity": 0.9914816756752589,
+        "precision": 0.5345971563981042,
+        "f1": 0.5326896841221535
+      },
+      "window_seconds": 1.0,
+      "stride_seconds": 1.0
+    },
+    {
+      "id": "quality",
+      "role": "quality",
+      "name": "ECG_Signal_Quality_CNN",
+      "version": "1.0",
+      "phase": "4",
+      "dataset": "MIT-BIH Arrhythmia + MIT-BIH Noise Stress Test",
+      "architecture": "Lightweight 1D CNN",
+      "archive": "ECG_Signal_Quality_Model.zip",
+      "artifact": "quality_model.keras",
+      "sha256": "6ffa880ab6af4089d192116f52e2988856092a65037101c5219766d375d5c67b",
+      "sampling_rate_hz": 250,
+      "window_samples": 2500,
+      "window_seconds": 10,
+      "stride_seconds": 10,
+      "classes": [
+        "CLEAN",
+        "NOISY"
+      ],
+      "positive_class": "NOISY",
+      "classification": "binary",
+      "activation": "sigmoid",
+      "output_name": "noise_score",
+      "threshold": 0.5265397429466248,
+      "quality_score_rule": "1 - noise_score",
+      "filter": null,
+      "normalization": {
+        "method": "median_mad",
+        "scale": 1.4826,
+        "epsilon": 1e-06,
+        "clip": [
+          -20.0,
+          20.0
+        ]
+      },
+      "preprocessing_confidence": "config",
+      "requires_r_peak_detection": false,
+      "metrics": {
+        "auroc": 0.9208646797839506,
+        "average_precision": 0.9153224097613722,
+        "balanced_accuracy": 0.8409722222222222,
+        "accuracy": 0.8409722222222222,
+        "sensitivity": 0.9131944444444444,
+        "specificity": 0.76875,
+        "precision": 0.7979368932038835,
+        "f1": 0.8516839378238342
+      }
+    }
+  ]
+}

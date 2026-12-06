@@ -1,5 +1,6 @@
 import { render, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type uPlot from 'uplot'
 
 const { plots } = vi.hoisted(() => ({
   plots: [] as { data: unknown }[],
@@ -19,6 +20,8 @@ vi.mock('uplot', () => {
       this.data = data
     }
 
+    redraw() {}
+
     destroy() {}
   }
 
@@ -26,11 +29,32 @@ vi.mock('uplot', () => {
 })
 
 import { EcgChart } from './EcgChart'
+import { drawEcgOverlays } from './ecgOverlays'
 
 class ResizeObserverStub {
   observe() {}
   unobserve() {}
   disconnect() {}
+}
+
+function fakeContext() {
+  return {
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
+    fillRect: vi.fn(),
+    stroke: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    closePath: vi.fn(),
+    fill: vi.fn(),
+    setLineDash: vi.fn(),
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 0,
+  }
 }
 
 describe('EcgChart', () => {
@@ -56,5 +80,48 @@ describe('EcgChart', () => {
       [0, 0.5, 1],
       [0.1, 0.2, 0.1],
     ])
+  })
+
+  it('draws beat markers and shaded regions through the draw hook', () => {
+    const ctx = fakeContext()
+    const u = {
+      ctx,
+      bbox: { left: 0, top: 0, width: 100, height: 50 },
+      valToPos: (value: number) => value * 10,
+    } as unknown as uPlot
+
+    drawEcgOverlays(
+      u,
+      [
+        { seconds: 2, kind: 'pvc' },
+        { seconds: 5, kind: 'rpeak' },
+      ],
+      [
+        { startSeconds: 0, endSeconds: 5, kind: 'afib' },
+        { startSeconds: 6, endSeconds: 8, kind: 'excluded' },
+      ],
+      true,
+    )
+
+    // One fill per region, then marker lines/triangles and a clamped canvas.
+    expect(ctx.fillRect).toHaveBeenCalledTimes(2)
+    expect(ctx.fill).toHaveBeenCalled()
+    expect(ctx.stroke).toHaveBeenCalled()
+    expect(ctx.setLineDash).toHaveBeenCalledWith([])
+    expect(ctx.restore).toHaveBeenCalled()
+  })
+
+  it('does not touch the canvas when there are no annotations', () => {
+    const ctx = fakeContext()
+    const u = {
+      ctx,
+      bbox: { left: 0, top: 0, width: 100, height: 50 },
+      valToPos: (value: number) => value * 10,
+    } as unknown as uPlot
+
+    drawEcgOverlays(u, [], [], true)
+
+    expect(ctx.save).not.toHaveBeenCalled()
+    expect(ctx.fillRect).not.toHaveBeenCalled()
   })
 })

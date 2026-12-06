@@ -38,8 +38,9 @@ from sqlalchemy import select
 
 from app import db
 from app.core.security import DevicePrincipal
+from app.django_sync import finalize_session
 from app.errors import APIError
-from app.models import RevokedDevice, SimulationRun
+from app.models import KnownSession, RevokedDevice, SimulationRun
 from app.routes.sensor import connect_device, ingest_ecg_chunk, ingest_reading
 from app.schemas import ECGChunkRequest, SensorConnectRequest, SensorDataRequest
 from app.simulation.generator import SAMPLE_RATE_HZ, ScenarioGenerator
@@ -336,8 +337,26 @@ class SimulationManager:
         assert generator is not None
         return generator.chunk(elapsed, CHUNK_SECONDS)
 
+    @staticmethod
+    def _actual_duration(run: _Run) -> float:
+        """The duration of the samples that were actually written.
+
+        A scenario chunk is one second. A CSV's final chunk can be partial, so
+        using ``chunks_sent`` alone would overstate its duration.
+        """
+        if run.samples is not None and run.sample_rate_hz:
+            per_chunk = int(CHUNK_SECONDS * run.sample_rate_hz)
+            written = min(run.chunks_sent * per_chunk, len(run.samples))
+            return written / run.sample_rate_hz
+        return run.chunks_sent * CHUNK_SECONDS
+
     async def _finish(self, run: _Run, status: str, error: str | None) -> None:
         now = datetime.now(timezone.utc)
+        duration = self._actual_duration(run)
+        ended_at = run.started_at + timedelta(seconds=duration)
+        # ``stopped`` means the run ended because the recording was closed, not
+        # because it was aborted. Both are a completed recording for the user.
+        target_status = "completed" if status in {"completed", "stopped"} else "aborted"
         try:
             async with db.SessionFactory() as session:
                 row = await session.get(SimulationRun, run.run_id)
@@ -348,13 +367,32 @@ class SimulationManager:
                     row.readings_sent = run.readings_sent
                     row.error = (error or "")[:500] or None
                     await session.commit()
+
+                # Update the local registry even if the Django callback fails.
+                # Analysis reads chunks from this service, so it must not keep
+                # refusing the session as active after the stream has ended.
+                known = await session.get(KnownSession, run.session_id)
+                if known is not None and known.status == "active":
+                    known.status = target_status
+                    await session.commit()
+
+            await finalize_session(
+                run.session_id,
+                status=target_status,
+                end_time=ended_at,
+                duration_seconds=duration,
+                sample_rate_hz=run.sample_rate_hz,
+                chunks_sent=run.chunks_sent,
+                reason=error,
+            )
         finally:
             self._runs.pop(str(run.session_id), None)
         logger.info(
-            "Simulation finished for session %s: %s after %d chunk(s)",
+            "Simulation finished for session %s: %s after %d chunk(s) in %.1f s",
             run.session_id,
             status,
             run.chunks_sent,
+            duration,
         )
 
     @staticmethod

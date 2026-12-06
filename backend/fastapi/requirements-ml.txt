@@ -1,18 +1,16 @@
-# Optional ML runtime for the 1-D CNN classifier.
+# Optional five-model ECG runtime.
 #
-# Install this next to the service requirements when ECG_MODEL_PATH points at a
-# trained ecg_model.pt:
+# Install this next to the service requirements:
 #
 #   pip install -r requirements.txt -r requirements-ml.txt
 #
-# On Linux/Windows, a CPU-only PyTorch wheel is smaller and does not pull the
-# CUDA runtime. Install it first if the plain requirement is too large:
+# `tensorflow-cpu` is the CPU-only build: the models are small and inference on a
+# 60 s recording takes a few seconds, so a GPU/CUDA install is not needed. Keras
+# ships with TensorFlow. NumPy and SciPy are used by the preprocessing
+# (polyphase resampling, zero-phase Butterworth filters, median/MAD).
 #
-#   pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-#   pip install -r requirements-ml.txt
-#
-# The API stays functional without these packages: app/inference.py reports
-# "PyTorch is not installed" instead of failing to start.
-torch==2.6.0
-numpy==2.2.6
-scipy==1.15.3
+# The API starts without these packages: every model reports itself unavailable
+# and the analysis is stored as partial rather than fabricating a result.
+tensorflow-cpu==2.22.0
+numpy==2.5.5
+scipy==1.18.1

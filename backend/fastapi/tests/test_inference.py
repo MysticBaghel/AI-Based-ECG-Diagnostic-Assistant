@@ -1,125 +1,136 @@
-"""The ML runtime: honest when absent, a real CNN pipeline when a checkpoint exists."""
+"""Registry, runtime and the honest model-availability path.
+
+The artifact smoke test at the bottom only runs when `ml/models/` has been
+prepared; the rest of the suite must pass on a clean checkout without TensorFlow
+models (and without the ML extras at all).
+"""
+
+from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
-from app.inference import MLService
+from app.core.config import ROOT_DIR
+from app.inference import InferenceService
+from app.ml import runtime as runtime_module
+from app.ml.registry import ModelRegistry, RegistryError, get_registry, reset_registry
+
+MODELS_DIR = ROOT_DIR / "ml" / "models"
+EXPECTED_IDS = {"ptbxl", "rhythm", "pvc", "pac", "quality"}
 
 
-def _synthetic_ecg(seconds: float = 6.0, fs: int = 200) -> list[float]:
-    import math
+def test_registry_lists_the_five_models():
+    registry = ModelRegistry()
+    rows = registry.status()
 
-    values: list[float] = []
-    for index in range(int(seconds * fs)):
-        t = index / fs
-        beat = math.exp(-(((t % 0.8) - 0.1) ** 2) / 0.0004)
-        values.append(0.1 * math.sin(2 * math.pi * 1.2 * t) + beat)
-    return values
+    assert {row["id"] for row in rows} == EXPECTED_IDS
+    assert registry.schema_version == "unified-analysis/v1"
+    assert registry.pipeline_version.startswith("ecg-multimodel")
 
 
-def _checkpoint(tmp_path, *, classes=("N", "A", "O", "~"), name="test-cnn"):
-    """A real ECGNet checkpoint with random weights.
+def test_registry_keeps_the_artifact_facts():
+    registry = ModelRegistry()
 
-    This validates the loading/scoring pipeline. It is not an accuracy test:
-    the weights are untrained, so only the shape and plumbing are asserted.
-    """
+    ptbxl = registry.get("ptbxl")
+    assert ptbxl.role == "abnormality"
+    assert ptbxl.sampling_rate_hz == 100
+    assert ptbxl.window_samples == 1000
+    assert ptbxl.classes == ("NORM", "MI", "STTC", "CD", "HYP")
+    assert ptbxl.thresholds["HYP"] == pytest.approx(0.7216801643371582)
+    assert ptbxl.lead == "III"
 
-    torch = pytest.importorskip("torch")
-    from app.ml.ecg_cnn import ECGNet
+    quality = registry.get("quality")
+    assert quality.window_samples == 2500
+    assert quality.threshold == pytest.approx(0.5265397429466248)
+    assert quality.filter is None
 
-    model = ECGNet(len(classes))
-    path = tmp_path / "ecg_model.pt"
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "classes": list(classes),
-            "fs": 300,
-            "win": 9000,
-            "name": name,
-            "version": "0.1.0",
-        },
-        path,
-    )
-    return str(path)
+    pvc = registry.get("pvc")
+    assert pvc.pre_r_samples == 100 and pvc.post_r_samples == 150
+    assert len(pvc.rr_features["features"]) == 10
 
 
-def test_no_model_is_explicitly_unavailable():
-    service = MLService(None)
+def test_missing_files_are_unavailable_with_a_reason(tmp_path):
+    registry = ModelRegistry(root=tmp_path)
+    available, reason = registry.verify("quality")
 
-    result = service.predict(_synthetic_ecg(), 200)
-
-    assert service.status.available is False
-    assert result.available is False
-    assert result.predicted_class is None
-    assert result.probabilities is None
-    assert "ECG_MODEL_PATH" in result.reason
+    assert available is False
+    assert "prepare_models.py" in reason
 
 
-def test_missing_model_file_is_unavailable(tmp_path):
-    service = MLService(str(tmp_path / "does-not-exist.pt"))
+def test_a_hash_mismatch_is_unavailable(tmp_path):
+    registry = ModelRegistry(root=tmp_path)
+    spec = registry.get("quality")
+    target = tmp_path / spec.id / spec.artifact
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"not the exported weights")
 
-    assert service.status.available is False
-    assert "not found" in service.status.reason.lower()
+    available, reason = registry.verify("quality")
 
-
-def test_a_valid_checkpoint_produces_a_probability_distribution(tmp_path):
-    service = MLService(_checkpoint(tmp_path), device="cpu", max_windows=2)
-
-    assert service.status.available is True
-    result = service.predict(_synthetic_ecg(), 200)
-
-    assert result.available is True
-    assert result.model_name == "test-cnn"
-    assert result.model_version == "0.1.0"
-    assert result.architecture == "ECGNet-1DCNN"
-    assert result.classes == ["N", "A", "O", "~"]
-    assert result.predicted_class in result.classes
-    assert result.predicted_label
-    assert result.probabilities is not None
-    assert abs(sum(result.probabilities.values()) - 1.0) < 0.01
-    assert result.confidence == result.probabilities[result.predicted_class]
-    assert result.window_count >= 1
-    assert result.analyzed_at is not None
+    assert available is False
+    assert "hash" in reason.lower()
 
 
-def test_full_class_names_are_normalised_to_the_short_codes(tmp_path):
-    service = MLService(
-        _checkpoint(tmp_path, classes=("Normal", "AFib", "Other", "Noisy"))
-    )
+def test_a_broken_registry_does_not_crash_status(tmp_path):
+    path = tmp_path / "registry.json"
+    path.write_text("{not json", encoding="utf-8")
+    registry = ModelRegistry(path=path, root=tmp_path)
 
-    result = service.predict(_synthetic_ecg(), 200)
+    rows = registry.status()
 
-    assert result.available is True
-    assert result.classes == ["N", "A", "O", "~"]
-    assert result.class_labels["N"] == "Normal rhythm"
-    assert set(result.probabilities or {}) == {"N", "A", "O", "~"}
-
-
-def test_a_checkpoint_without_a_state_dict_is_unavailable(tmp_path):
-    torch = pytest.importorskip("torch")
-    path = tmp_path / "bad.pt"
-    torch.save({"classes": ["N", "A", "O", "~"]}, path)
-
-    service = MLService(str(path))
-
-    assert service.status.available is False
-    assert "state_dict" in service.status.reason
+    assert rows[0]["role"] == "registry"
+    assert rows[0]["available"] is False
+    assert "unreadable" in rows[0]["reason"].lower()
 
 
-def test_a_malformed_json_file_is_unavailable(tmp_path):
-    path = tmp_path / "model.json"
-    path.write_text(json.dumps({"name": "linear-model"}), encoding="utf-8")
-
-    service = MLService(str(path))
-
-    assert service.status.available is False
+def test_unknown_model_raises(tmp_path):
+    registry = ModelRegistry(root=tmp_path)
+    with pytest.raises(RegistryError):
+        registry.get("does-not-exist")
 
 
-def test_empty_samples_are_not_classified(tmp_path):
-    service = MLService(_checkpoint(tmp_path))
+def test_inference_service_can_be_disabled():
+    service = InferenceService(enabled=False)
+    status = service.status
 
-    result = service.predict([], 200)
+    assert status.available is False
+    assert status.enabled is False
+    assert "disabled" in status.reason.lower()
+    assert service.warm_up() == []
 
-    assert result.available is False
-    assert "samples" in result.reason.lower()
+
+def test_missing_runtime_is_reported(monkeypatch):
+    monkeypatch.setattr(runtime_module.importlib.util, "find_spec", lambda name: None)
+    ok, reason = runtime_module.runtime_available()
+
+    assert ok is False
+    assert "TensorFlow" in reason
+
+
+@pytest.mark.skipif(
+    not (MODELS_DIR / "quality" / "quality_model.keras").exists(),
+    reason="ml/models has not been prepared",
+)
+def test_the_real_quality_artifact_loads_and_scores():
+    """Artifact smoke: load Model 5 and score one 10 s window of zeros."""
+
+    np = pytest.importorskip("numpy")
+    runtime = runtime_module.ModelRuntime(registry=ModelRegistry(root=MODELS_DIR))
+    model = runtime.load("quality")
+    assert model.count_params() == 182241
+
+    output = runtime.predict("quality", np.zeros((1, 2500, 1), dtype="float32"))
+    value = float(np.asarray(output).reshape(-1)[0])
+    assert 0.0 <= value <= 1.0
+
+
+@pytest.mark.skipif(not MODELS_DIR.exists(), reason="ml/models has not been prepared")
+def test_all_five_artifacts_are_reported_available():
+    service = InferenceService(registry=ModelRegistry(root=MODELS_DIR))
+    status = service.status
+
+    assert status.runtime_available is True
+    assert len(status.models) == 5
+    assert all(row["available"] for row in status.models)
+    assert status.available is True

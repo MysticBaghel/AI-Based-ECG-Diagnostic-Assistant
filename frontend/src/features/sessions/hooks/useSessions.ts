@@ -10,9 +10,12 @@ export function useSessions(
   return useResource(key, () => sessionsApi.list(params), { enabled, pollMs: 15_000 })
 }
 
-export function useSession(sessionId: string | undefined): Resource<Session> {
+export function useSession(
+  sessionId: string | undefined,
+  pollMs = 30_000,
+): Resource<Session> {
   return useResource(`session:${sessionId ?? ''}`, () => sessionsApi.get(sessionId ?? ''), {
     enabled: Boolean(sessionId),
-    pollMs: 30_000,
+    pollMs,
   })
 }

@@ -414,3 +414,43 @@ def test_replay_keeps_the_files_own_sample_rate(scoped_client, known_session):
     chunk = asyncio.run(_first_chunk())
     assert chunk.sample_rate_hz == 300
     assert len(chunk.samples) == 300
+
+
+def test_ground_truth_annotations_can_be_attached_and_replaced(scoped_client, known_session):
+    from app.models import SessionAnnotation
+
+    url = f"/sessions/{known_session}/annotations?name=gt.csv"
+    headers = {**AUTH, "Content-Type": "text/csv"}
+
+    first = scoped_client.put(
+        url,
+        content="start_seconds,end_seconds,label\n0,30,AFIB\n",
+        headers=headers,
+    )
+    assert first.status_code == 200
+    assert first.json()["annotation_kind"] == "intervals"
+    assert first.json()["row_count"] == 1
+    assert _count(SessionAnnotation) == 1
+
+    replacement = scoped_client.put(
+        url,
+        content="seconds,label\n1.0,V\n2.0,N\n",
+        headers=headers,
+    )
+    assert replacement.status_code == 200
+    assert replacement.json()["annotation_kind"] == "beats"
+    assert replacement.json()["row_count"] == 2
+    assert _count(SessionAnnotation) == 1
+
+
+def test_invalid_annotation_file_is_rejected(scoped_client, known_session):
+    from app.models import SessionAnnotation
+
+    response = scoped_client.put(
+        f"/sessions/{known_session}/annotations",
+        content="time,value\n0,1\n",
+        headers={**AUTH, "Content-Type": "text/csv"},
+    )
+
+    assert response.status_code == 422
+    assert _count(SessionAnnotation) == 0

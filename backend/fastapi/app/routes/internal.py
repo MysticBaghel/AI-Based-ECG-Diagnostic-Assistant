@@ -10,7 +10,7 @@ with a short lifetime. They exist so that ingestion never has to call Django.
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
@@ -22,6 +22,7 @@ from app.models import ECGChunk, KnownSession, RevokedDevice
 from app.schemas import (
     InternalECGChunk,
     InternalECGResponse,
+    InternalECGSummaryResponse,
     RevokeDeviceRequest,
     RevokeDeviceResponse,
     SessionRegistration,
@@ -92,6 +93,64 @@ async def revoke_device(
     await session.commit()
 
     return RevokeDeviceResponse(device_id=device_id, revoked=True)
+
+
+@router.get(
+    "/sessions/{session_id}/summary",
+    response_model=InternalECGSummaryResponse,
+)
+async def session_summary(
+    session_id: uuid.UUID,
+    admin: UserPrincipal = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+) -> InternalECGSummaryResponse:
+    """Lightweight rate/duration facts, without loading every sample.
+
+    Django calls this when the operator stops a recording, so the persisted
+    session carries the actual sampling frequency and signal duration even
+    before an analysis has run.
+    """
+    from app.errors import APIError
+
+    known = await session.get(KnownSession, session_id)
+    if known is None:
+        raise APIError(status_code=404, detail="Unknown session.", code="unknown_session")
+
+    chunks = list(
+        await session.scalars(
+            select(ECGChunk)
+            .where(ECGChunk.session_id == session_id)
+            .order_by(ECGChunk.chunk_index)
+        )
+    )
+    rates = {chunk.sample_rate_hz for chunk in chunks if chunk.sample_rate_hz}
+    sample_rate = rates.pop() if len(rates) == 1 else None
+    sample_count = sum(chunk.sample_count for chunk in chunks)
+    duration = sum(
+        chunk.sample_count / chunk.sample_rate_hz
+        for chunk in chunks
+        if chunk.sample_rate_hz
+    )
+
+    last_sample_time = None
+    if chunks:
+        last = chunks[-1]
+        if last.sample_rate_hz:
+            start = last.start_time
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            last_sample_time = start + timedelta(
+                seconds=last.sample_count / last.sample_rate_hz
+            )
+
+    return InternalECGSummaryResponse(
+        session_id=session_id,
+        sample_rate_hz=sample_rate,
+        sample_count=sample_count,
+        chunk_count=len(chunks),
+        duration_seconds=round(duration, 3),
+        last_sample_time=last_sample_time,
+    )
 
 
 @router.get(

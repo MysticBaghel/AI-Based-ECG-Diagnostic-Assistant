@@ -136,15 +136,21 @@ def sync_session(session) -> bool:
     return True
 
 
-def run_analysis(session_id: str) -> dict:
+def run_analysis(session_id: str, *, apply_quality_gate: bool = True) -> dict:
     """Ask FastAPI to run DSP + inference on a stored recording.
 
-    Raises ``TelemetryError`` when the service cannot be reached or refuses the
-    analysis. The caller stores the failure rather than inventing a result.
+    ``apply_quality_gate=False`` is the research/simulation mode: FastAPI still
+    runs the quality model and reports its findings, but the four screening
+    models receive the complete recording. Raises ``TelemetryError`` when the
+    service cannot be reached or refuses the analysis.
     """
-    # Sampling a whole recording is heavier than a heartbeat; give it time.
+    # Sampling a whole recording through five models is heavy, especially for
+    # long recordings; give it time. The 5 s summary timeout stays separate.
     return _request_json(
-        "POST", f"/sessions/{session_id}/analysis", timeout=30.0
+        "POST",
+        f"/sessions/{session_id}/analysis",
+        {"apply_quality_gate": bool(apply_quality_gate)},
+        timeout=120.0,
     )
 
 
@@ -161,3 +167,20 @@ def fetch_session_ecg(session_id: str) -> dict:
     return _request_json(
         "GET", f"/internal/sessions/{session_id}/ecg", timeout=30.0
     )
+
+
+def fetch_session_summary(session_id: str) -> dict | None:
+    """Rate, duration and last sample time, without loading every sample.
+
+    Best effort: the operator can stop a recording while FastAPI is down, and
+    the session must still close. Returns None when the summary is unavailable.
+    """
+    if not settings.TELEMETRY_SYNC_ENABLED:
+        return None
+    try:
+        return _request_json(
+            "GET", f"/internal/sessions/{session_id}/summary", timeout=5.0
+        )
+    except TelemetryError as exc:
+        logger.warning("Could not read recording summary for %s: %s", session_id, exc)
+        return None

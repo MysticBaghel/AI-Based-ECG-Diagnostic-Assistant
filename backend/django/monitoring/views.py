@@ -1,5 +1,6 @@
 from django.db.models import Count, Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -8,6 +9,7 @@ from rest_framework.response import Response
 from .analysis import run_and_store
 from .models import Session, SessionAnalysis
 from .serializers import SessionAnalysisSerializer, SessionSerializer
+from . import telemetry
 from .telemetry import sync_session
 
 
@@ -70,21 +72,59 @@ class SessionViewSet(
 
     @action(detail=True, methods=["post"])
     def stop(self, request, *args, **kwargs):
-        """POST /api/sessions/<id>/stop/ - closes the session."""
+        """POST /api/sessions/<id>/stop/ - closes the session.
+
+        Idempotent: stopping an already-completed recording returns its final
+        state instead of a 400. The simultaneous simulator finalization and an
+        operator clicking Stop must not race into an error.
+        """
         session = self.get_object()
 
-        if session.status != Session.Status.ACTIVE:
-            return Response(
-                {"detail": "Session is not active."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        if session.status == Session.Status.ACTIVE:
+            summary = telemetry.fetch_session_summary(str(session.id)) or {}
 
-        session.end_time = timezone.now()
-        session.status = Session.Status.COMPLETED
-        session.save(update_fields=["end_time", "status", "updated_at"])
-        # Push the status change so FastAPI answers 409 rather than 404 for data
-        # that arrives after the session closed.
-        sync_session(session)
+            end_time = timezone.now()
+            last_sample = summary.get("last_sample_time")
+            if isinstance(last_sample, str):
+                parsed = parse_datetime(last_sample)
+                if parsed is not None:
+                    if timezone.is_naive(parsed):
+                        parsed = timezone.make_aware(parsed, timezone.utc)
+                    if parsed >= session.start_time:
+                        end_time = parsed
+
+            reported_duration = summary.get("duration_seconds")
+            try:
+                duration = float(reported_duration)
+            except (TypeError, ValueError):
+                duration = None
+            if duration is None:
+                duration = max(0.0, (end_time - session.start_time).total_seconds())
+
+            sample_rate = summary.get("sample_rate_hz")
+            try:
+                sample_rate_hz = int(sample_rate) if sample_rate else None
+            except (TypeError, ValueError):
+                sample_rate_hz = None
+
+            session.end_time = end_time
+            session.status = Session.Status.COMPLETED
+            session.recorded_duration_seconds = max(0.0, float(duration))
+            update_fields = [
+                "end_time",
+                "status",
+                "recorded_duration_seconds",
+                "updated_at",
+            ]
+            if sample_rate_hz is not None:
+                session.sample_rate_hz = sample_rate_hz
+                update_fields.append("sample_rate_hz")
+            session.save(update_fields=update_fields)
+
+            # Push the status change so FastAPI answers 409 rather than 404 for
+            # data that arrives after the session closed.
+            sync_session(session)
+
         return Response(self.get_serializer(session).data)
 
     @action(detail=True, methods=["post"])
@@ -97,7 +137,13 @@ class SessionViewSet(
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        analysis = run_and_store(session)
+        raw_gate = request.data.get("apply_quality_gate", True)
+        apply_quality_gate = (
+            raw_gate
+            if isinstance(raw_gate, bool)
+            else str(raw_gate).strip().lower() not in {"false", "0", "no", "off"}
+        )
+        analysis = run_and_store(session, apply_quality_gate=apply_quality_gate)
         return Response(SessionAnalysisSerializer(analysis).data)
 
     @action(detail=True, methods=["get"])

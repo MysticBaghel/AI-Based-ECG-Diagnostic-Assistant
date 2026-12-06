@@ -1,9 +1,79 @@
 import { EcgChart } from '@/shared/charts/EcgChart'
+import type { EcgChartMarker, EcgChartRegion } from '@/shared/charts/ecgOverlays'
 import { Icon } from '@/shared/icons/Icon'
 import { EmptyState, ErrorBanner, Spinner } from '@/shared/ui'
 import type { EcgSeries } from '@/shared/lib/ecg'
 
 const CHART_HEIGHT = 250
+
+function ChartLegend({
+  markers,
+  regions,
+}: {
+  markers: EcgChartMarker[]
+  regions: EcgChartRegion[]
+}) {
+  const hasRpeaks = markers.some((marker) => marker.kind === 'rpeak')
+  const hasPvc = markers.some((marker) => marker.kind === 'pvc')
+  const hasPac = markers.some((marker) => marker.kind === 'pac')
+  const hasAmbiguous = markers.some((marker) => marker.kind === 'ambiguous')
+  const hasAfib = regions.some((region) => region.kind === 'afib')
+  const hasExcluded = regions.some((region) => region.kind === 'excluded')
+
+  if (!hasRpeaks && !hasPvc && !hasPac && !hasAmbiguous && !hasAfib && !hasExcluded) {
+    return null
+  }
+
+  return (
+    <div className="chart-legend">
+      {hasRpeaks && (
+        <span className="chart-legend__item">
+          <span
+            className="chart-legend__swatch chart-legend__swatch--line"
+            style={{ background: '#0b3444' }}
+          />
+          R-peaks
+        </span>
+      )}
+      {hasPvc && (
+        <span className="chart-legend__item">
+          <span className="chart-legend__swatch" style={{ background: '#d97706' }} />
+          PVC beats
+        </span>
+      )}
+      {hasPac && (
+        <span className="chart-legend__item">
+          <span className="chart-legend__swatch" style={{ background: '#7c3aed' }} />
+          PAC beats
+        </span>
+      )}
+      {hasAmbiguous && (
+        <span className="chart-legend__item">
+          <span className="chart-legend__swatch" style={{ background: '#dc2626' }} />
+          Ambiguous beats
+        </span>
+      )}
+      {hasAfib && (
+        <span className="chart-legend__item">
+          <span
+            className="chart-legend__swatch"
+            style={{ background: 'rgba(220, 38, 38, 0.18)' }}
+          />
+          AFib-positive region
+        </span>
+      )}
+      {hasExcluded && (
+        <span className="chart-legend__item">
+          <span
+            className="chart-legend__swatch"
+            style={{ background: 'rgba(100, 116, 139, 0.3)' }}
+          />
+          Excluded signal
+        </span>
+      )}
+    </div>
+  )
+}
 
 /**
  * The stored-waveform panel and its chunk player.
@@ -13,6 +83,9 @@ const CHART_HEIGHT = 250
  * place (disabled) the whole time so changing windows cannot collapse the
  * panel and make the page jump around, which is what made "click ahead"
  * feel glitchy.
+ *
+ * `markers` and `regions` are optional annotations in the chart's seconds. The
+ * monitor's single-series usage passes neither, so its rendering is unchanged.
  */
 export function WaveformPanel({
   series,
@@ -23,6 +96,8 @@ export function WaveformPanel({
   loading,
   windowLoading,
   windowError = null,
+  markers = [],
+  regions = [],
   onStart,
   onRetry,
 }: {
@@ -34,6 +109,8 @@ export function WaveformPanel({
   loading: boolean
   windowLoading: boolean
   windowError?: string | null
+  markers?: EcgChartMarker[]
+  regions?: EcgChartRegion[]
   onStart: (value: number) => void
   onRetry?: () => void
 }) {
@@ -90,9 +167,13 @@ export function WaveformPanel({
                   height={CHART_HEIGHT}
                   theme="paper"
                   emptyLabel="This window has no samples."
+                  markers={markers}
+                  regions={regions}
                 />
               )}
             </div>
+
+            {ready && <ChartLegend markers={markers} regions={regions} />}
 
             {chunkCount > 1 && (
               <div className="chunk-nav">

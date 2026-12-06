@@ -10,9 +10,9 @@ Layout:
     app/registry.py      known-session lookup and viewer permissions
     app/hub.py           in-process WebSocket fan-out
     app/errors.py        one error shape for everything
-    app/analysis.py      DSP -> 1-D CNN -> AI advisory orchestration
-    app/inference.py     checkpoint lifecycle and the honest unavailable path
-    app/ml/              ECGNet architecture + preprocessing (torch/numpy/scipy)
+    app/analysis.py      DSP -> five-model pipeline -> AI advisory orchestration
+    app/inference.py     model lifecycle and the honest unavailable path
+    app/ml/              registry, quality gate, beats, predictors, aggregator
     app/ai/              packaged advisory request, system prompt and providers
     app/routes/          sensor.py (device + user), internal.py (Django -> here)
     app/ws.py            WS /ws/sensor
@@ -132,7 +132,12 @@ def root():
 
 @app.get("/health", tags=["meta"])
 def health():
-    """Liveness probe used by the frontend and by docker compose."""
+    """Liveness probe used by the frontend and by docker compose.
+
+    Model readiness is file/hash/runtime based: it never loads TensorFlow just to
+    answer a health check. Each of the five models reports its own reason when it
+    is unavailable, so a partial deployment is visible instead of looking healthy.
+    """
     inference = get_inference_service().status
     advisor = get_advisor()
     return {
@@ -140,10 +145,29 @@ def health():
         "service": "fastapi",
         "analysis": {
             "dsp": "available",
+            "pipeline_version": inference.pipeline_version,
+            "schema_version": inference.schema_version,
+            "inference_enabled": inference.enabled,
             "inference_available": inference.available,
-            "model_name": inference.model_name,
-            "model_version": inference.model_version,
+            # Kept for the existing Settings/Status UI: these now describe the
+            # pipeline rather than a single checkpoint.
+            "model_name": "ECG five-model pipeline" if inference.models else None,
+            "model_version": inference.pipeline_version or None,
             "inference_reason": inference.reason,
+            "runtime": inference.runtime,
+            "runtime_available": inference.runtime_available,
+            "runtime_reason": inference.runtime_reason,
+            "models": [
+                {
+                    "id": row.get("id"),
+                    "role": row.get("role"),
+                    "name": row.get("name"),
+                    "version": row.get("version"),
+                    "available": row.get("available"),
+                    "reason": row.get("reason"),
+                }
+                for row in inference.models
+            ],
             "advisor_provider": advisor.provider,
             "advisor_available": advisor.available,
             "advisor_reason": advisor.reason,

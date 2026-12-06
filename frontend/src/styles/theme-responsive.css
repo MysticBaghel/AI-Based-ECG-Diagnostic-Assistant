@@ -39,10 +39,6 @@
 }
 
 @media (max-width: 720px) {
-  .topbar__clock {
-    display: none;
-  }
-
   .topbar-search {
     display: none;
   }

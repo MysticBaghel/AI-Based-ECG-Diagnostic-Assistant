@@ -43,6 +43,8 @@ export type IconName =
   | 'mail'
   | 'lock'
   | 'arrow-right'
+  | 'link'
+  | 'layers'
 
 const PATHS: Record<IconName, ReactNode> = {
   dashboard: (
@@ -271,6 +273,19 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <path d="M4 12h16" />
       <path d="M14 6l6 6-6 6" />
+    </>
+  ),
+  link: (
+    <>
+      <path d="M10.5 13.5a4.5 4.5 0 0 0 6.4 0l2.6-2.6a4.5 4.5 0 0 0-6.4-6.4l-1.5 1.5" />
+      <path d="M13.5 10.5a4.5 4.5 0 0 0-6.4 0l-2.6 2.6a4.5 4.5 0 0 0 6.4 6.4l1.5-1.5" />
+    </>
+  ),
+  layers: (
+    <>
+      <path d="M12 2.8l9 5-9 5-9-5 9-5z" />
+      <path d="M3 12l9 5 9-5" />
+      <path d="M3 16.5l9 5 9-5" />
     </>
   ),
   spark: (

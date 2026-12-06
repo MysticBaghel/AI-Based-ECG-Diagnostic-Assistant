@@ -51,6 +51,12 @@ simulator/.ecg-data/
 docs/
 # --- ML checkpoints ----------------------------------------------------------
 # Trained model weights are deployment artifacts (tens of MB), not source.
-# Keep the training notebook and the inference code; ship the .pt separately.
+# The five .keras exports are unpacked from the project-root ZIPs by
+# `python scripts/prepare_models.py`; only `ml/registry.json` is committed.
 *.pt
 *.pth
+*.zip
+ml/models/
+
+# Local scratch output from validation/report rendering
+.tmp/

@@ -1,307 +1,149 @@
-"""ECG classification service.
+"""The five-model inference service.
 
-The 1-D CNN itself lives in :mod:`app.ml.ecg_cnn`; this module owns the model
-lifecycle, the API-facing result shape and the honest "unavailable" path.
+This module owns the lifecycle façade: the committed registry, the lazily
+imported TensorFlow runtime, and the honest readiness status the API exposes.
+It contains no model mathematics and no clinical policy - those live in
+``app.ml.preprocess``, ``app.ml.quality``, ``app.ml.beats``,
+``app.ml.predictors`` and ``app.ml.aggregate``.
 
-There is no bundled model. ``ECG_MODEL_PATH`` must point at the ``ecg_model.pt``
-produced by ``ml/ecg_train.ipynb`` (or an equivalent checkpoint of the same
-architecture). When it is missing, PyTorch is not installed, or the checkpoint
-is malformed, every caller receives ``available=False`` with a concrete reason
-and no class or probability. Nothing here fabricates a prediction.
+Nothing here fabricates a prediction. A missing TensorFlow install, a missing
+file, a hash mismatch or a load failure is reported per model with a concrete
+reason, and the analysis marks itself partial.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
+from typing import Any
 
-from app.core.config import (
-    ECG_MAX_WINDOWS,
-    ECG_MODEL_DEVICE,
-    ECG_MODEL_PATH,
-    ROOT_DIR,
-)
-from app.ml.taxonomy import (
-    CLASS_ORDER,
-    info_for,
-    labels_for,
-    normalise_code,
-    order_for,
-)
+from app.core.config import ECG_MODELS_ENABLED
+from app.ml.registry import ModelRegistry, RegistryError, get_registry
+from app.ml.runtime import ModelRuntime, get_runtime, runtime_available
 
 logger = logging.getLogger(__name__)
 
-ARCHITECTURE = "ECGNet-1DCNN"
+ARCHITECTURE = "ECG-multimodel"
 
 
 @dataclass
-class MLStatus:
-    """What the deployment can currently do, for `/health` and the dashboard."""
+class InferenceStatus:
+    """What this deployment can currently do, for `/health` and the UI."""
 
     available: bool
+    enabled: bool = True
     reason: str = ""
-    model_name: str | None = None
-    model_version: str | None = None
-    model_sha256: str | None = None
-    device: str | None = None
+    pipeline_version: str = ""
+    schema_version: str = ""
+    runtime: str = "tensorflow"
+    runtime_available: bool = False
+    runtime_reason: str = ""
+    models: list[dict[str, Any]] = field(default_factory=list)
     architecture: str = ARCHITECTURE
-    torch_available: bool = False
 
 
-@dataclass
-class MLResult:
-    """One model classification, ready to be stored or packaged for an advisor."""
-
-    available: bool
-    reason: str = ""
-    model_name: str | None = None
-    model_version: str | None = None
-    model_sha256: str | None = None
-    architecture: str = ARCHITECTURE
-    device: str | None = None
-    classes: list[str] = field(default_factory=list)
-    class_labels: dict[str, str] = field(default_factory=dict)
-    predicted_class: str | None = None
-    predicted_label: str | None = None
-    confidence: float | None = None
-    probabilities: dict[str, float] | None = None
-    window_count: int = 0
-    window_seconds: float = 0.0
-    signal_duration_seconds: float = 0.0
-    analyzed_at: str | None = None
-
-
-# Backwards-compatible names: the rest of the codebase used "inference" before
-# the model became a real CNN. Keeping the aliases avoids a churn-only rename.
-InferenceStatus = MLStatus
-InferenceResult = MLResult
-
-
-def _runtime_available() -> tuple[bool, str]:
-    """Check for the optional ML extras without importing them."""
-
-    for module in ("torch", "numpy", "scipy"):
-        try:
-            spec = importlib.util.find_spec(module)
-        except (ImportError, ValueError):
-            spec = None
-        if spec is None:
-            return False, (
-                f"The {module} package is not installed, so the ECG classifier "
-                "cannot run. Install backend/fastapi/requirements-ml.txt."
-            )
-    return True, ""
-
-
-def _resolve_model_path(path: str) -> Path:
-    """Resolve a relative checkpoint path against cwd, then the repository root.
-
-    The documented run command starts uvicorn from ``backend/fastapi``, while
-    the training notebook writes ``ml/ecg_model.pt`` at the repository root.
-    Trying both makes ``ECG_MODEL_PATH=ml/ecg_model.pt`` work in either place
-    instead of failing with a confusing "file not found".
-    """
-
-    candidate = Path(path).expanduser()
-    if candidate.is_absolute():
-        return candidate
-    from_cwd = Path.cwd() / candidate
-    if from_cwd.exists():
-        return from_cwd
-    from_root = ROOT_DIR / candidate
-    if from_root.exists():
-        return from_root
-    return from_cwd
-
-
-class MLService:
-    """Load one checkpoint and score raw ECG arrays with it."""
+class InferenceService:
+    """Process-wide access to the registry and the model runtime."""
 
     def __init__(
         self,
-        path: str | None,
         *,
-        device: str = "cpu",
-        max_windows: int = 8,
+        enabled: bool = True,
+        registry: ModelRegistry | None = None,
+        runtime: ModelRuntime | None = None,
     ) -> None:
-        self.path = _resolve_model_path(path) if path else None
-        self.requested_device = device
-        self.max_windows = max(1, int(max_windows))
-        self._model = None
-        self._meta: dict | None = None
-        self._error: str | None = None
-        self._torch_available = False
-        self._load()
-
-    # -- lifecycle ---------------------------------------------------------
-
-    def _load(self) -> None:
-        self._torch_available = importlib.util.find_spec("torch") is not None
-        if self.path is None:
-            self._error = (
-                "No trained ECG model is configured on this deployment "
-                "(ECG_MODEL_PATH is empty). Export ecg_model.pt from "
-                "ml/ecg_train.ipynb and point ECG_MODEL_PATH at it."
-            )
-            return
-        if not self.path.exists():
-            self._error = f"The configured ECG model file was not found at {self.path}."
-            return
-
-        runtime_ok, runtime_message = _runtime_available()
-        if not runtime_ok:
-            self._error = runtime_message
-            return
-
-        try:
-            from app.ml import ecg_cnn
-        except Exception as exc:  # noqa: BLE001 - optional runtime, keep serving
-            self._error = f"The ECG model runtime could not be imported: {exc}"
-            return
-
-        try:
-            model, meta = ecg_cnn.load_checkpoint(self.path, self.requested_device)
-        except Exception as exc:  # noqa: BLE001 - a bad file must not crash the API
-            self._error = f"The ECG model file could not be loaded: {exc}"
-            return
-
-        self._model = model
-        self._meta = meta
-        self._error = None
+        self.enabled = bool(enabled)
+        self.registry = registry or get_registry()
+        # The runtime must share this registry, otherwise a service built with
+        # an explicit registry would still load artifacts from the global root.
+        self.runtime = runtime or ModelRuntime(self.registry)
 
     @property
-    def status(self) -> MLStatus:
-        if self._model is None or self._meta is None:
-            return MLStatus(
+    def status(self) -> InferenceStatus:
+        runtime_ok, runtime_reason = runtime_available()
+        if not self.enabled:
+            return InferenceStatus(
                 available=False,
-                reason=self._error or "The ECG classifier is unavailable.",
-                torch_available=self._torch_available,
+                enabled=False,
+                reason=(
+                    "The five-model pipeline is disabled on this deployment "
+                    "(ECG_MODELS_ENABLED=false)."
+                ),
+                runtime_available=runtime_ok,
+                runtime_reason=runtime_reason,
             )
-        return MLStatus(
-            available=True,
-            model_name=self._meta.get("name"),
-            model_version=self._meta.get("version"),
-            model_sha256=self._meta.get("sha256"),
-            device=self._meta.get("device"),
-            architecture=self._meta.get("architecture", ARCHITECTURE),
-            torch_available=self._torch_available,
-        )
-
-    # -- prediction --------------------------------------------------------
-
-    def _unavailable(self, reason: str) -> MLResult:
-        return MLResult(
-            available=False,
-            reason=reason,
-            model_name=(self._meta or {}).get("name"),
-            model_version=(self._meta or {}).get("version"),
-            model_sha256=(self._meta or {}).get("sha256"),
-            architecture=(self._meta or {}).get("architecture", ARCHITECTURE),
-            device=(self._meta or {}).get("device"),
-        )
-
-    def unavailable(self, reason: str) -> MLResult:
-        """A public "cannot classify" result for the orchestration layer."""
-
-        return self._unavailable(reason)
-
-    def predict(self, samples, sample_rate_hz: int) -> MLResult:
-        """Classify a raw ECG trace.
-
-        ``samples`` is the unfiltered signal the device sent. Preprocessing
-        (resampling, band-pass, z-score) happens inside the ML runtime, exactly
-        as it did in training.
-        """
-
-        if self._model is None or self._meta is None:
-            return self._unavailable(self._error or "The ECG classifier is unavailable.")
-        if not samples:
-            return self._unavailable("No ECG samples were available for classification.")
-        if not sample_rate_hz or int(sample_rate_hz) <= 0:
-            return self._unavailable("The ECG sample rate is unknown, so the trace cannot be scored.")
-
-        from app.ml import ecg_cnn
 
         try:
-            raw = ecg_cnn.predict(
-                self._model,
-                samples,
-                fs=int(sample_rate_hz),
-                device=self._meta.get("device", "cpu"),
-                max_windows=self.max_windows,
-            )
-        except Exception as exc:  # noqa: BLE001 - classify failure as unavailable
-            logger.warning("ECG classification failed: %s", exc)
-            return self._unavailable(
-                f"The classifier could not score this recording: {str(exc)[:300]}"
+            models = self.registry.status()
+        except RegistryError as exc:
+            return InferenceStatus(
+                available=False,
+                reason=str(exc),
+                runtime_available=runtime_ok,
+                runtime_reason=runtime_reason,
             )
 
-        model_codes = [normalise_code(code) for code in self._meta.get("classes", CLASS_ORDER)]
-        values = raw["probabilities"]
-        by_code = {
-            code: round(float(value), 4) for code, value in zip(model_codes, values)
-        }
-        predicted_code = model_codes[int(raw["predicted_index"])]
-        classes = order_for(model_codes)
-        # Probabilities are keyed by the canonical code; a checkpoint with a
-        # duplicate alias would otherwise silently lose a row.
-        probabilities = {code: by_code[code] for code in classes}
-        confidence = max(probabilities.values()) if probabilities else None
-        predicted_label = info_for(predicted_code).label
-
-        return MLResult(
-            available=True,
-            model_name=self._meta.get("name"),
-            model_version=self._meta.get("version"),
-            model_sha256=self._meta.get("sha256"),
-            architecture=self._meta.get("architecture", ARCHITECTURE),
-            device=self._meta.get("device"),
-            classes=classes,
-            class_labels=labels_for(classes),
-            predicted_class=predicted_code,
-            predicted_label=predicted_label,
-            confidence=confidence,
-            probabilities=probabilities,
-            window_count=int(raw.get("window_count", 0)),
-            window_seconds=round(float(raw.get("window_seconds", 0.0)), 3),
-            signal_duration_seconds=round(float(raw.get("signal_seconds", 0.0)), 3),
-            analyzed_at=datetime.now(timezone.utc).isoformat(),
+        available_models = [row for row in models if row.get("available")]
+        return InferenceStatus(
+            available=bool(available_models) and runtime_ok,
+            enabled=True,
+            reason="" if available_models and runtime_ok else (
+                runtime_reason
+                or "No model artifact is available. Run `python scripts/prepare_models.py`."
+            ),
+            pipeline_version=self.registry.pipeline_version,
+            schema_version=self.registry.schema_version,
+            runtime_available=runtime_ok,
+            runtime_reason=runtime_reason,
+            models=models,
         )
 
+    def warm_up(self) -> list[str]:
+        """Load every available model once. Returns the failures, if any."""
 
-_singleton: MLService | None = None
+        failures: list[str] = []
+        if not self.enabled:
+            return failures
+        for row in self.registry.status():
+            if not row.get("available"):
+                continue
+            try:
+                self.runtime.load(row["id"])
+                self.runtime.warm_up(row["id"])
+            except Exception as exc:  # noqa: BLE001 - one bad model must not stop the rest
+                failures.append(f"{row['id']}: {exc}")
+                logger.warning("Model %s failed to warm up: %s", row["id"], exc)
+        return failures
 
 
-def get_inference_service() -> MLService:
-    """The process-wide classifier, loaded once from configuration."""
+_service: InferenceService | None = None
 
-    global _singleton
-    if _singleton is None:
-        _singleton = MLService(
-            ECG_MODEL_PATH,
-            device=ECG_MODEL_DEVICE,
-            max_windows=ECG_MAX_WINDOWS,
-        )
-    return _singleton
+
+def get_inference_service() -> InferenceService:
+    global _service
+    if _service is None:
+        _service = InferenceService(enabled=ECG_MODELS_ENABLED)
+    return _service
 
 
 def reset_inference_service() -> None:
-    """Testing hook: reload the model configuration."""
+    """Testing hook: rebuild the service (and the runtime cache)."""
 
-    global _singleton
-    _singleton = None
+    global _service
+    _service = None
+    reset_runtime_cache()
+
+
+def reset_runtime_cache() -> None:
+    from app.ml.runtime import reset_runtime
+
+    reset_runtime()
 
 
 __all__ = [
     "ARCHITECTURE",
-    "InferenceResult",
+    "InferenceService",
     "InferenceStatus",
-    "MLResult",
-    "MLService",
-    "MLStatus",
     "get_inference_service",
     "reset_inference_service",
 ]

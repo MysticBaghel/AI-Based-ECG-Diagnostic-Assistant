@@ -155,6 +155,9 @@ class Measurement:
     pnn50_percent: float | None = None
     beats_detected: int = 0
     r_peak_seconds: list[float] = field(default_factory=list)
+    #: The same peaks as sample indices, for beat segmentation. Kept out of the
+    #: public seconds list so a model can slice the original trace exactly.
+    r_peak_samples: list[int] = field(default_factory=list)
 
 
 def _median(values: list[float]) -> float:
@@ -186,6 +189,7 @@ def _rr_metrics(peaks: list[int], sample_rate_hz: float) -> tuple[list[float], M
     if measurement.rr_mean_ms > 0:
         measurement.heart_rate_bpm = 60000.0 / measurement.rr_mean_ms
     measurement.r_peak_seconds = [peak / sample_rate_hz for peak in peaks]
+    measurement.r_peak_samples = list(peaks)
     return rr, measurement
 
 
@@ -495,6 +499,7 @@ def analyse_chunks(
             "r_peak_seconds": [round(value, 3) for value in measurement.r_peak_seconds]
             if quality.usable
             else [],
+            "r_peak_samples": measurement.r_peak_samples if quality.usable else [],
         },
     }
 
@@ -527,5 +532,6 @@ def _unusable_payload(reason: str, sample_count: int, rate: int, chunks: int) ->
             "pnn50_percent": None,
             "beats_detected": 0,
             "r_peak_seconds": [],
+            "r_peak_samples": [],
         },
     }

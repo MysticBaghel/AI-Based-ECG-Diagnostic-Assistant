@@ -24,12 +24,14 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -174,6 +176,36 @@ class ECGChunk(Base):
         return f"<ECGChunk {self.session_id}#{self.chunk_index} n={self.sample_count}>"
 
 
+class SessionAnnotation(Base):
+    """Optional ground-truth annotations for one recording.
+
+    The standalone validation utility reads annotations from a file. This table
+    lets the in-site CSV replay carry the same annotation file through the
+    normal analysis path, so the report can show recording-specific confusion
+    matrices. It is optional: a recording without annotations simply has no row
+    and the analysis says recording-specific evaluation is unavailable.
+    """
+
+    __tablename__ = "session_annotations"
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("known_sessions.session_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    filename: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    #: "intervals" or "beats"; parsed from the header at upload time
+    annotation_kind: Mapped[str] = mapped_column(String(12), nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<SessionAnnotation {self.session_id} {self.annotation_kind} n={self.row_count}>"
+
+
 class AnalysisResult(Base):
     """One DSP + inference run for one session, versioned.
 
@@ -251,14 +283,22 @@ class MLPrediction(Base):
         nullable=False,
     )
     analysis_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    pipeline_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
     model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     model_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
     model_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    predicted_class: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    predicted_class: Mapped[str | None] = mapped_column(String(20), nullable=True)
     predicted_label: Mapped[str | None] = mapped_column(String(80), nullable=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    quality_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    usable_percentage: Mapped[float | None] = mapped_column(Float, nullable=True)
     heart_rate_bpm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    afib_detected: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    afib_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pvc_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pac_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ambiguous_beat_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     window_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )

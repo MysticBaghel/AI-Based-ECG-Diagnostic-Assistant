@@ -1,0 +1,321 @@
+{
+  "schema_version": "model-evaluation/v1",
+  "generated_at": "2026-12-06T16:37:42.693551+00:00",
+  "provenance": "Recovered from the test_predictions.npz / evaluation.csv files exported inside the original model archives. Confusion matrices use the deployed decision threshold from each model's config.json.",
+  "models": {
+    "rhythm": {
+      "id": "rhythm",
+      "name": "ECG_Rhythm_Model_V2",
+      "version": "2.0",
+      "architecture": "Residual CNN + BiGRU",
+      "dataset": "MIT-BIH AFDB",
+      "evaluation_unit": "30 s rhythm windows",
+      "classes": [
+        "NON_AF",
+        "AFIB"
+      ],
+      "positive_class": "AFIB",
+      "threshold": 0.06776470690965652,
+      "sample_count": 6086,
+      "confusion_matrix_available": true,
+      "confusion_matrix": [
+        [
+          3474,
+          105
+        ],
+        [
+          557,
+          1950
+        ]
+      ],
+      "confusion_matrix_axis": {
+        "rows": "actual",
+        "columns": "predicted"
+      },
+      "metrics": {
+        "accuracy": 0.8912257640486362,
+        "balanced_accuracy": 0.8742421471347118,
+        "precision": 0.948905109489051,
+        "sensitivity": 0.7778220981252493,
+        "specificity": 0.9706621961441744,
+        "f1": 0.8548882069267865,
+        "auroc": 0.9782141158709232,
+        "average_precision": 0.9655784811407631
+      },
+      "available_metrics": [
+        "accuracy",
+        "balanced_accuracy",
+        "precision",
+        "sensitivity",
+        "specificity",
+        "f1",
+        "auroc",
+        "average_precision"
+      ],
+      "source_artifact": "ECG_Rhythm_Model_V2.zip:test_predictions.npz",
+      "notes": [
+        "Confusion counts were recomputed from the archive's exported test predictions at the deployed threshold; they are not estimated.",
+        "AUROC and average precision are copied from the training run's exported evaluation because a 2x2 table cannot reproduce them.",
+        "This is historical held-out test performance, not performance on the current recording."
+      ]
+    },
+    "pvc": {
+      "id": "pvc",
+      "name": "ECG_PVC_Classifier",
+      "version": "1.0",
+      "architecture": "Multi-scale residual CNN + RR network",
+      "dataset": "MIT-BIH Arrhythmia Database",
+      "evaluation_unit": "annotated beats",
+      "classes": [
+        "NON_V",
+        "V"
+      ],
+      "positive_class": "V",
+      "threshold": 0.6280054450035095,
+      "sample_count": 51231,
+      "confusion_matrix_available": true,
+      "confusion_matrix": [
+        [
+          47473,
+          341
+        ],
+        [
+          283,
+          3134
+        ]
+      ],
+      "confusion_matrix_axis": {
+        "rows": "actual",
+        "columns": "predicted"
+      },
+      "metrics": {
+        "accuracy": 0.9878198746852491,
+        "balanced_accuracy": 0.9550235047111332,
+        "precision": 0.9018705035971223,
+        "sensitivity": 0.9171788118232368,
+        "specificity": 0.9928681975990296,
+        "f1": 0.9094602437608822,
+        "auroc": 0.9942882513266368,
+        "average_precision": 0.9653462881960041
+      },
+      "available_metrics": [
+        "accuracy",
+        "balanced_accuracy",
+        "precision",
+        "sensitivity",
+        "specificity",
+        "f1",
+        "auroc",
+        "average_precision"
+      ],
+      "source_artifact": "ECG_PVC_Model.zip:test_predictions.npz",
+      "notes": [
+        "Confusion counts were recomputed from the archive's exported test predictions at the deployed threshold; they are not estimated.",
+        "AUROC and average precision are copied from the training run's exported evaluation because a 2x2 table cannot reproduce them.",
+        "This is historical held-out test performance, not performance on the current recording."
+      ]
+    },
+    "pac": {
+      "id": "pac",
+      "name": "ECG_PAC_Classifier_V2",
+      "version": "2.0",
+      "architecture": "Multi-scale residual 1D CNN + RR feature MLP",
+      "dataset": "Icentia11k",
+      "evaluation_unit": "annotated beats",
+      "classes": [
+        "NON_PAC",
+        "PAC"
+      ],
+      "positive_class": "PAC",
+      "threshold": 0.5217281579971313,
+      "sample_count": 528327,
+      "confusion_matrix_available": true,
+      "confusion_matrix": [
+        [
+          514345,
+          4419
+        ],
+        [
+          4487,
+          5076
+        ]
+      ],
+      "confusion_matrix_axis": {
+        "rows": "actual",
+        "columns": "predicted"
+      },
+      "metrics": {
+        "accuracy": 0.9831430155945087,
+        "balanced_accuracy": 0.7611387255297763,
+        "precision": 0.5345971563981042,
+        "sensitivity": 0.5307957753842937,
+        "specificity": 0.9914816756752589,
+        "f1": 0.5326896841221535,
+        "auroc": 0.9639527406616968,
+        "average_precision": 0.5307963150363832
+      },
+      "available_metrics": [
+        "accuracy",
+        "balanced_accuracy",
+        "precision",
+        "sensitivity",
+        "specificity",
+        "f1",
+        "auroc",
+        "average_precision"
+      ],
+      "source_artifact": "ECG_PAC_Model_V2.zip:test_predictions.npz",
+      "notes": [
+        "Confusion counts were recomputed from the archive's exported test predictions at the deployed threshold; they are not estimated.",
+        "AUROC and average precision are copied from the training run's exported evaluation because a 2x2 table cannot reproduce them.",
+        "This is historical held-out test performance, not performance on the current recording."
+      ]
+    },
+    "quality": {
+      "id": "quality",
+      "name": "ECG_Signal_Quality_CNN",
+      "version": "1.0",
+      "architecture": "Lightweight 1D CNN",
+      "dataset": "MIT-BIH Arrhythmia + MIT-BIH Noise Stress Test",
+      "evaluation_unit": "10 s quality windows",
+      "classes": [
+        "CLEAN",
+        "NOISY"
+      ],
+      "positive_class": "NOISY",
+      "threshold": 0.5265397429466248,
+      "sample_count": 2880,
+      "confusion_matrix_available": true,
+      "confusion_matrix": [
+        [
+          1107,
+          333
+        ],
+        [
+          125,
+          1315
+        ]
+      ],
+      "confusion_matrix_axis": {
+        "rows": "actual",
+        "columns": "predicted"
+      },
+      "metrics": {
+        "accuracy": 0.8409722222222222,
+        "balanced_accuracy": 0.8409722222222222,
+        "precision": 0.7979368932038835,
+        "sensitivity": 0.9131944444444444,
+        "specificity": 0.76875,
+        "f1": 0.8516839378238341,
+        "auroc": 0.9208646797839506,
+        "average_precision": 0.9153224097613722
+      },
+      "available_metrics": [
+        "accuracy",
+        "balanced_accuracy",
+        "precision",
+        "sensitivity",
+        "specificity",
+        "f1",
+        "auroc",
+        "average_precision"
+      ],
+      "source_artifact": "ECG_Signal_Quality_Model.zip:test_predictions.npz",
+      "notes": [
+        "Confusion counts were recomputed from the archive's exported test predictions at the deployed threshold; they are not estimated.",
+        "AUROC and average precision are copied from the training run's exported evaluation because a 2x2 table cannot reproduce them.",
+        "This is historical held-out test performance, not performance on the current recording."
+      ]
+    },
+    "ptbxl": {
+      "id": "ptbxl",
+      "name": "PTBXL_LeadIII_ResNet1D",
+      "version": "1.0.0",
+      "architecture": "1D ResNet (residual CNN)",
+      "dataset": "PTB-XL 1.0.3",
+      "evaluation_unit": "10 s labelled records (multi-label)",
+      "classes": [
+        "NORM",
+        "MI",
+        "STTC",
+        "CD",
+        "HYP"
+      ],
+      "positive_class": null,
+      "threshold": null,
+      "thresholds": {
+        "NORM": 0.32982173562049866,
+        "MI": 0.6152400374412537,
+        "STTC": 0.4955289959907532,
+        "CD": 0.7943341135978699,
+        "HYP": 0.7216801643371582
+      },
+      "sample_count": null,
+      "confusion_matrix_available": false,
+      "confusion_matrix": null,
+      "confusion_matrix_axis": {
+        "rows": "actual",
+        "columns": "predicted"
+      },
+      "unavailable_reason": "The PTB-XL training archive exports per-class AUROC, average precision, sensitivity and specificity, but not the test-set predictions. Confusion counts cannot be recovered without inventing them, so they are reported as unavailable.",
+      "per_class": {
+        "NORM": {
+          "threshold": 0.32982173562049866,
+          "auroc": 0.8303088761149998,
+          "average_precision": 0.7738304323597085,
+          "sensitivity": 0.8483904465212876,
+          "specificity": 0.6502092050209205,
+          "confusion_matrix": null
+        },
+        "MI": {
+          "threshold": 0.6152400374412537,
+          "auroc": 0.8005206919945728,
+          "average_precision": 0.6110021565805309,
+          "sensitivity": 0.62,
+          "specificity": 0.8277363184079602,
+          "confusion_matrix": null
+        },
+        "STTC": {
+          "threshold": 0.4955289959907532,
+          "auroc": 0.7161278824496381,
+          "average_precision": 0.4343162084053321,
+          "sensitivity": 0.6852207293666027,
+          "specificity": 0.6273671350030544,
+          "confusion_matrix": null
+        },
+        "CD": {
+          "threshold": 0.7943341135978699,
+          "auroc": 0.8036870171965373,
+          "average_precision": 0.6650626478654194,
+          "sensitivity": 0.5403225806451613,
+          "specificity": 0.8953068592057761,
+          "confusion_matrix": null
+        },
+        "HYP": {
+          "threshold": 0.7216801643371582,
+          "auroc": 0.7712641318001738,
+          "average_precision": 0.34383785852793125,
+          "sensitivity": 0.42366412213740456,
+          "specificity": 0.8860759493670886,
+          "confusion_matrix": null
+        }
+      },
+      "metrics": {
+        "auroc_macro": 0.7843817199111843,
+        "average_precision_macro": 0.5656098607477844
+      },
+      "available_metrics": [
+        "auroc",
+        "average_precision",
+        "sensitivity",
+        "specificity"
+      ],
+      "source_artifact": "PTBXL_LeadIII_Model.zip:evaluation.csv",
+      "notes": [
+        "Each class is evaluated one-vs-rest, as in the training run.",
+        "Only metrics the training run exported are shown; AUROC and average precision cannot be calculated from a confusion matrix.",
+        "This is historical held-out test performance, not performance on the current recording."
+      ]
+    }
+  }
+}

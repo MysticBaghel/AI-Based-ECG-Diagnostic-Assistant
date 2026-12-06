@@ -275,6 +275,22 @@
   letter-spacing: -0.01em;
 }
 
+.panel__icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: #f1f7f7;
+  flex: none;
+}
+
+.panel__heading {
+  flex: 1;
+  min-width: 0;
+}
+
 .panel__header p {
   margin-top: 0.15rem;
   font-size: 0.76rem;
@@ -300,17 +316,6 @@
   border-top: 1px solid var(--border);
   font-size: 0.75rem;
   color: var(--muted);
-}
-
-.dashboard-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: 1rem;
-  align-items: start;
-}
-
-.dashboard-grid--narrow {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .monitor-grid {

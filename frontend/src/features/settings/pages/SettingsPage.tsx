@@ -7,15 +7,31 @@ import {
   telemetryBase,
 } from '@/shared/api/config'
 import { healthApi } from '@/shared/api/health'
-import { Icon } from '@/shared/icons/Icon'
+import { useResource } from '@/shared/api/useResource'
+import { Icon, type IconName } from '@/shared/icons/Icon'
 import {
+  Badge,
   ErrorBanner,
   Notice,
   PageHeader,
   SectionCard,
-  StatCard,
 } from '@/shared/ui'
-import { useResource } from '@/shared/api/useResource'
+
+type Tab = 'integrations' | 'devices' | 'application'
+
+const TABS: { id: Tab; label: string; icon: IconName }[] = [
+  { id: 'integrations', label: 'Integrations', icon: 'link' },
+  { id: 'devices', label: 'Devices', icon: 'devices' },
+  { id: 'application', label: 'Application', icon: 'settings' },
+]
+
+const LIMITATIONS = [
+  'Screening aid, not a standalone medical diagnosis.',
+  'AI classification is experimental and unavailable unless a validated model is configured.',
+  'Simulator ECG is synthetic or replayed research data; a successful simulator run does not prove diagnostic accuracy.',
+  "All authenticated operators share the clinic's patient registry. Multi-clinic tenancy is not implemented.",
+  'Django Admin remains available for technical account administration, but is not the operator interface.',
+]
 
 export function SettingsPage() {
   const health = useResource(
@@ -30,6 +46,7 @@ export function SettingsPage() {
     { pollMs: 30_000 },
   )
 
+  const [tab, setTab] = useState<Tab>('integrations')
   const [baseUrl, setBaseUrl] = useState(telemetryBase())
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
@@ -54,134 +71,247 @@ export function SettingsPage() {
     window.setTimeout(() => window.location.reload(), 250)
   }
 
+  const djangoConnected = Boolean(health.data?.django)
+  const fastapiConnected = Boolean(health.data?.fastapi)
   const analysis = health.data?.fastapi?.analysis
+  const modelReady = Boolean(analysis?.inference_available)
 
   return (
     <>
       <PageHeader
         title="Settings"
-        description="Backend connections, analysis capability and application limitations"
+        description="Configure API connections, devices and application preferences."
       />
 
-      {error && <ErrorBanner message={error} />}
+      {(health.error || error) && (
+        <ErrorBanner
+          message={health.error ?? error ?? ''}
+          onRetry={() => {
+            health.refresh()
+            setError(null)
+          }}
+        />
+      )}
 
-      <div className="stats stats--four">
-        <StatCard
-          icon="dashboard"
-          label="Django API"
-          value={health.data?.django?.status ?? 'down'}
-          hint="identity & business data"
-          tone={health.data?.django ? 'ok' : 'bad'}
-        />
-        <StatCard
-          icon="activity"
-          label="FastAPI"
-          value={health.data?.fastapi?.status ?? 'down'}
-          hint="telemetry & DSP"
-          tone={health.data?.fastapi ? 'ok' : 'bad'}
-        />
-        <StatCard
-          icon="spark"
-          label="AI model"
-          value={analysis?.inference_available ? 'ready' : 'not configured'}
-          hint={analysis?.model_name ?? 'add a validated model'}
-          tone={analysis?.inference_available ? 'ok' : 'warn'}
-        />
-        <StatCard
-          icon="shield"
-          label="Role"
-          value="Operator"
-          hint="clinic-wide patient access"
-        />
-      </div>
+      <nav className="settings-tabs" role="tablist" aria-label="Settings sections">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            className={`settings-tab${tab === item.id ? ' settings-tab--active' : ''}`}
+            onClick={() => setTab(item.id)}
+          >
+            <Icon name={item.icon} size={16} />
+            {item.label}
+          </button>
+        ))}
+      </nav>
 
-      <div className="dashboard-grid dashboard-grid--narrow">
-        <SectionCard title="API connections" subtitle="The browser talks to Django and FastAPI">
-          <form className="form" onSubmit={saveBaseUrl}>
-            <label className="field">
-              <span>Telemetry API base URL</span>
-              <input
-                value={baseUrl}
-                onChange={(event) => {
-                  setBaseUrl(event.target.value)
-                  setSaved(false)
-                }}
-                placeholder="/telemetry"
-              />
-              <small>
-                Default: <code>{defaultTelemetryBase()}</code>. In development this is the
-                Vite proxy. Saving reloads the application.
-              </small>
-            </label>
-            <div className="button-row">
-              <button type="submit" className="button button--primary button--sm">
-                Save & reload
-              </button>
-              <button type="button" className="button button--ghost button--sm" onClick={resetBaseUrl}>
-                Reset to default
-              </button>
-              {saved && <span className="muted small">Saved. Reloading…</span>}
-            </div>
-          </form>
-          <div className="kv-list">
-            <div>
-              <span>Django API</span>
-              <strong className="mono">{import.meta.env.VITE_API_BASE_URL ?? '/api'}</strong>
-            </div>
-            <div>
-              <span>FastAPI telemetry</span>
-              <strong className="mono">{telemetryBase()}</strong>
-            </div>
-            <div>
-              <span>Model status</span>
-              <strong>
-                {analysis?.inference_reason ||
-                  (analysis?.inference_available ? 'validated model loaded' : 'not checked')}
-              </strong>
-            </div>
+      {tab === 'integrations' && (
+        <>
+          <div className="settings-grid">
+            <SectionCard
+              icon="link"
+              title="API Connections"
+              subtitle="Connect to external services for telemetry and AI analysis."
+            >
+              <div className="connection-list">
+                <div className="connection-row">
+                  <div>
+                    <strong>Django API</strong>
+                    <span>Backend and patient management</span>
+                  </div>
+                  <Badge tone={djangoConnected ? 'ok' : 'bad'}>
+                    {djangoConnected ? 'Connected' : 'Disconnected'}
+                  </Badge>
+                </div>
+                <div className="connection-row">
+                  <div>
+                    <strong>FastAPI Telemetry</strong>
+                    <span>ECG data and DSP processing</span>
+                  </div>
+                  <Badge tone={fastapiConnected ? 'ok' : 'bad'}>
+                    {fastapiConnected ? 'Connected' : 'Disconnected'}
+                  </Badge>
+                </div>
+              </div>
+
+              <form className="settings-form" onSubmit={saveBaseUrl}>
+                <label className="field">
+                  <span>Telemetry API Base URL</span>
+                  <input
+                    value={baseUrl}
+                    onChange={(event) => {
+                      setBaseUrl(event.target.value)
+                      setSaved(false)
+                    }}
+                    placeholder="/telemetry"
+                  />
+                </label>
+                <div className="settings-form__actions">
+                  <button type="submit" className="button button--primary button--sm">
+                    Save Changes
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--ghost button--sm"
+                    onClick={resetBaseUrl}
+                  >
+                    Reset
+                  </button>
+                  {saved && <span className="muted small">Saved. Reloading…</span>}
+                </div>
+              </form>
+            </SectionCard>
+
+            <SectionCard
+              icon="layers"
+              title="AI Model"
+              subtitle="Model for ECG analysis and classification."
+            >
+              <Notice tone={modelReady ? 'ok' : 'warn'} icon={modelReady ? 'check' : 'alert'}>
+                <strong>{modelReady ? 'Model Ready' : 'Model Unavailable'}</strong>
+                <span>
+                  {modelReady
+                    ? 'Trained CNN model loaded and available for analysis.'
+                    : analysis?.inference_reason || 'No trained ECG model is configured.'}
+                </span>
+              </Notice>
+
+              <div className="kv-list">
+                <div>
+                  <span>Model Type</span>
+                  <strong>CNN (ECG Classification)</strong>
+                </div>
+                <div>
+                  <span>Input</span>
+                  <strong>ECG (single-lead)</strong>
+                </div>
+                <div>
+                  <span>Output</span>
+                  <strong>Arrhythmia / Rhythm class</strong>
+                </div>
+                <div>
+                  <span>Status</span>
+                  <Badge tone={modelReady ? 'ok' : 'bad'}>
+                    {modelReady ? 'Ready' : 'Unavailable'}
+                  </Badge>
+                </div>
+              </div>
+            </SectionCard>
           </div>
+
           <Notice tone="warn" icon="alert">
-            <strong>No model is bundled.</strong> DSP measurements are always available. AI
-            classification is shown only when a validated model file is configured on FastAPI;
-            otherwise the UI and every report state that it is unavailable.
+            <strong>Notes</strong>
+            <ul className="notes-list">
+              <li>Ensure API services are running before recording or analysis.</li>
+              <li>AI classification is available only when a trained model is loaded.</li>
+              <li>The simulator sends synthetic data for testing and UI flow validation.</li>
+            </ul>
           </Notice>
-        </SectionCard>
+        </>
+      )}
 
-        <SectionCard title="Devices and simulator" subtitle="Recordings use one ingestion contract">
-          <p className="small muted">
-            Register an ESP32 + AD8232 or a simulator device, then copy its token. The live
-            monitor shows the session id to use.
-          </p>
-          <div className="button-row">
-            <Link to="/devices" className="button button--primary button--sm">
-              <Icon name="devices" size={14} />
-              Manage devices
-            </Link>
-            <Link to="/patients" className="button button--ghost button--sm">
-              <Icon name="users" size={14} />
-              Patients
-            </Link>
-          </div>
-          <pre className="code-block">
-            <code>{`python -m simulator --session-id <SESSION_ID> \\
+      {tab === 'devices' && (
+        <div className="settings-grid">
+          <SectionCard
+            icon="devices"
+            title="Devices and simulator"
+            subtitle="Recordings use one ingestion contract."
+          >
+            <p className="small muted">
+              Register an ESP32 + AD8232 or a simulator device, then copy its token. The live
+              monitor shows the session id to use.
+            </p>
+            <div className="button-row">
+              <Link to="/devices" className="button button--primary button--sm">
+                <Icon name="devices" size={14} />
+                Manage devices
+              </Link>
+              <Link to="/patients" className="button button--ghost button--sm">
+                <Icon name="users" size={14} />
+                Patients
+              </Link>
+            </div>
+            <pre className="code-block">
+              <code>{`python -m simulator --session-id <SESSION_ID> \\
   --device-token <DEVICE_TOKEN> --ecg --duration 60`}</code>
-          </pre>
-          <p className="small muted">
-            The simulator sends the same payloads as the ESP32. It is synthetic or replayed
-            research data, not proof of diagnostic accuracy.
-          </p>
-        </SectionCard>
-      </div>
+            </pre>
+            <p className="small muted">
+              The simulator sends the same payloads as the ESP32. It is synthetic or replayed
+              research data, not proof of diagnostic accuracy.
+            </p>
+          </SectionCard>
 
-      <SectionCard title="Limitations of this installation" subtitle="Read before relying on any output">
-        <ul className="finding-list">
-          <li>Screening aid, not a standalone medical diagnosis.</li>
-          <li>AI classification is experimental and unavailable unless a validated model is configured.</li>
-          <li>Simulator ECG is synthetic or replayed research data; a successful simulator run does not prove diagnostic accuracy.</li>
-          <li>All authenticated operators share the clinic's patient registry. Multi-clinic tenancy is not implemented.</li>
-          <li>Django Admin remains available for technical account administration, but is not the operator interface.</li>
-        </ul>
-      </SectionCard>
+          <SectionCard
+            icon="activity"
+            title="Signal and analysis"
+            subtitle="What is available on this installation."
+          >
+            <div className="kv-list">
+              <div>
+                <span>Deterministic DSP</span>
+                <strong>{analysis ? 'Available' : 'Waiting for FastAPI'}</strong>
+              </div>
+              <div>
+                <span>ML classifier</span>
+                <strong>{modelReady ? 'Trained CNN loaded' : 'Not configured'}</strong>
+              </div>
+              <div>
+                <span>AI advisor</span>
+                <strong>
+                  {analysis?.advisor_available
+                    ? analysis.advisor_provider
+                    : 'Unavailable'}
+                </strong>
+              </div>
+            </div>
+          </SectionCard>
+        </div>
+      )}
+
+      {tab === 'application' && (
+        <div className="settings-grid">
+          <SectionCard
+            icon="settings"
+            title="Application"
+            subtitle="Operator account and runtime configuration."
+          >
+            <div className="kv-list">
+              <div>
+                <span>Role</span>
+                <strong>Operator</strong>
+              </div>
+              <div>
+                <span>Django API</span>
+                <strong className="mono">{import.meta.env.VITE_API_BASE_URL ?? '/api'}</strong>
+              </div>
+              <div>
+                <span>FastAPI telemetry</span>
+                <strong className="mono">{telemetryBase()}</strong>
+              </div>
+              <div>
+                <span>Application</span>
+                <strong>PulseTrace ECG</strong>
+              </div>
+            </div>
+          </SectionCard>
+
+          <SectionCard
+            icon="shield"
+            title="Limitations"
+            subtitle="Read before relying on any output."
+          >
+            <ul className="finding-list">
+              {LIMITATIONS.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </SectionCard>
+        </div>
+      )}
     </>
   )
 }

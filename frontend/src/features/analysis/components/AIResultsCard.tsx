@@ -1,6 +1,6 @@
-import { getMLResult } from '@/shared/lib/analysis'
+import { isLegacyAnalysis } from '@/shared/lib/analysis'
 import { formatDateTime } from '@/shared/lib/format'
-import type { AdviceRisk, AnalysisResult } from '@/shared/types'
+import type { AdviceRisk, AnalysisResult, AnalysisState } from '@/shared/types'
 
 const RISK_LABEL: Record<AdviceRisk, string> = {
   low: 'Low concern',
@@ -9,12 +9,100 @@ const RISK_LABEL: Record<AdviceRisk, string> = {
   unknown: 'Not determined',
 }
 
-export function AIResultsCard({ analysis }: { analysis: AnalysisResult | null }) {
-  const ml = getMLResult(analysis)
+function statusMessage(status: AnalysisState): { title: string; text: string } {
+  switch (status) {
+    case 'pending':
+      return {
+        title: 'Analysis is pending.',
+        text: 'The compute service is still processing this recording. Results will appear here.',
+      }
+    case 'failed':
+      return {
+        title: 'Analysis failed.',
+        text: 'The compute service did not return a result. Retry the analysis from the summary card.',
+      }
+    case 'unavailable':
+      return {
+        title: 'Analysis service unavailable.',
+        text: 'DSP or inference is not available on this deployment. No measurement or class has been fabricated.',
+      }
+    case 'partial':
+      return {
+        title: 'Analysis partially completed.',
+        text: 'At least one model did not run. Only the sections whose models executed can be interpreted.',
+      }
+    case 'insufficient_quality':
+      return {
+        title: 'Analysis limited by signal quality.',
+        text: 'The recording did not have enough usable signal for the full pipeline, so some models were skipped.',
+      }
+    case 'completed':
+      return {
+        title: 'Analysis result missing.',
+        text: 'The session reports a completed analysis but no usable result was stored.',
+      }
+    case 'unusable':
+      return {
+        title: 'Analysis result unusable.',
+        text: 'The signal did not meet the quality threshold, so no rhythm measurement or class was stored.',
+      }
+    default:
+      return {
+        title: 'Analysis has not run yet.',
+        text: 'Run the analysis to generate the quality, rhythm, morphology, PVC/PAC and advice sections.',
+      }
+  }
+}
+
+function TextList({ title, items }: { title: string; items: string[] }) {
+  if (items.length === 0) return null
+  return (
+    <>
+      <span className="analysis-section-label">{title}</span>
+      <ul className="analysis-notes">
+        {items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+/**
+ * The advice card. The five model sections now have dedicated cards, so this
+ * one only carries the advisory, the flat findings/warnings lists and the
+ * quality limitations. Legacy payloads keep rendering (advice + findings) via
+ * the same path.
+ */
+export function AIResultsCard({
+  analysis,
+  status,
+}: {
+  analysis: AnalysisResult | null
+  status: AnalysisState
+}) {
   const advice = analysis?.advice
   const recommendations = advice?.recommendations ?? []
   const redFlags = advice?.red_flags ?? []
-  const probabilities = Object.entries(ml?.probabilities ?? {}).sort((a, b) => b[1] - a[1])
+  const findings = analysis?.findings ?? []
+  const warnings = analysis?.warnings ?? []
+  const qualityLimitations = analysis?.quality_limitations ?? []
+  const hasLists =
+    findings.length > 0 || warnings.length > 0 || qualityLimitations.length > 0
+
+  if (!analysis) {
+    const message = statusMessage(status)
+    return (
+      <section className="analysis-box">
+        <h3>AI Analysis &amp; Advice</h3>
+        <div className="analysis-box__body">
+          <div className="ai-unavailable">
+            <strong>{message.title}</strong> {message.text}
+          </div>
+        </div>
+      </section>
+    )
+  }
 
   return (
     <section className="analysis-box">
@@ -67,57 +155,25 @@ export function AIResultsCard({ analysis }: { analysis: AnalysisResult | null })
           </div>
         )}
 
-        <div className="ai-ml">
-          <div className="ai-ml__head">
-            <span className="ai-ml__title">Classifier detail</span>
-            {ml?.available && (
-              <span className="ai-ml__badge">
-                {ml.predicted_class}
-                {ml.predicted_label ? ` · ${ml.predicted_label}` : ''}
-              </span>
-            )}
+        {hasLists ? (
+          <div className="ai-findings">
+            <TextList title="Findings" items={findings} />
+            <TextList title="Warnings" items={warnings} />
+            <TextList title="Quality limitations" items={qualityLimitations} />
           </div>
+        ) : (
+          <p className="ai-ml__meta">
+            No findings, warnings or quality limitations were stored with this analysis.
+          </p>
+        )}
 
-          {ml?.available ? (
-            <>
-              <div className="ai-probability">
-                {probabilities.map(([code, probability]) => (
-                  <div className="ai-probability__row" key={code}>
-                    <span
-                      className="ai-probability__label"
-                      title={ml.class_labels[code] ?? code}
-                    >
-                      {code}
-                    </span>
-                    <span className="ai-probability__track">
-                      <span
-                        className="ai-probability__fill"
-                        style={{ width: `${Math.max(0, Math.min(100, probability * 100))}%` }}
-                      />
-                    </span>
-                    <span className="ai-probability__value">
-                      {(probability * 100).toFixed(0)}%
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <p className="ai-ml__meta">
-                {ml.predicted_label ?? 'Classified'} ·{' '}
-                {ml.confidence !== null ? `${(ml.confidence * 100).toFixed(0)}% confidence` : 'confidence n/a'} ·{' '}
-                {ml.window_count} window{ml.window_count === 1 ? '' : 's'} ·{' '}
-                {ml.model_name ?? ml.architecture}
-                {ml.model_version ? ` v${ml.model_version}` : ''} ·{' '}
-                {formatDateTime(ml.analyzed_at)}
-              </p>
-            </>
-          ) : (
-            <div className="ai-unavailable">
-              <strong>ML classification unavailable.</strong>{' '}
-              {ml?.reason || 'No trained ECG classification model is configured.'} No class or
-              probability has been fabricated.
-            </div>
-          )}
-        </div>
+        {isLegacyAnalysis(analysis) && (
+          <p className="ai-ml__meta">
+            This analysis was stored before the five-model pipeline. Its old single-classifier
+            detail is not shown here; run the analysis again to populate the quality, rhythm,
+            morphology and PVC/PAC cards.
+          </p>
+        )}
 
         <p className="ai-card__disclaimer">
           {advice?.disclaimer ||

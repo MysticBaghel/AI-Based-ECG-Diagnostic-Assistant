@@ -10,6 +10,8 @@ const ANALYSIS_META: Record<AnalysisState, { tone: Tone; label: string }> = {
   not_run: { tone: 'neutral', label: 'not run' },
   pending: { tone: 'info', label: 'pending' },
   completed: { tone: 'ok', label: 'analysis ready' },
+  partial: { tone: 'warn', label: 'partially analysed' },
+  insufficient_quality: { tone: 'warn', label: 'insufficient signal' },
   unusable: { tone: 'warn', label: 'signal unusable' },
   failed: { tone: 'bad', label: 'analysis failed' },
   unavailable: { tone: 'warn', label: 'unavailable' },

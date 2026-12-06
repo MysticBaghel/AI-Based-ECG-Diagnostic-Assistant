@@ -1,0 +1,384 @@
+# Fix ECG ML Inference Pipeline — Training-Inference Parity and Code Cleanup
+
+Directly implement the following changes in the existing AI-Based ECG Diagnostic Assistant repository. Do not provide a preliminary explanation, implementation proposal, or reasoning document. Inspect the relevant files, modify the code, execute tests, and complete the implementation.
+
+## 1. Mandatory constraints
+
+- Keep ECG hardware acquisition and incoming signal sampling fixed at **250 Hz**.
+- Retain all five existing trained ML models.
+- Do not retrain any model.
+- Do not modify model weights, architectures, or trained classification thresholds.
+- Do not force every model to operate at 250 Hz.
+- Preserve the existing Django + FastAPI dual-backend architecture.
+- Preserve existing authentication, database functionality, API contracts, and frontend functionality unless a correction is necessary.
+- Do not introduce unnecessary dependencies, abstraction layers, or architectural complexity.
+- Do not fabricate model predictions, test results, or validation metrics.
+
+## 2. Establish the original training code as the source of truth
+
+Inspect the recovered training notebooks and extracted Python files inside `ECG_Training_Notebooks/production/`.
+
+The five models are:
+
+| Model | Model input frequency |
+|---|---:|
+| PTB-XL morphology classification | 100 Hz |
+| AFib binary classification | 100 Hz |
+| PVC binary classification | 250 Hz |
+| PAC binary classification | 250 Hz |
+| Signal Quality classification | 250 Hz |
+
+Verify these configurations against the actual notebooks and deployed model artifacts before implementation.
+
+For every model, reproduce the exact original training-time preprocessing, including:
+
+- Sampling frequency and resampling method.
+- Filtering method, order, cutoff frequencies, and coefficients.
+- Order of preprocessing operations.
+- Normalization method and numerical constants.
+- Clipping limits.
+- Window size, stride, overlap, and padding.
+- R-peak detection.
+- Beat extraction.
+- RR feature calculation and feature ordering.
+- Input tensor dimensions and data types.
+- Output interpretation.
+- Classification thresholds.
+
+Do not infer preprocessing when the original implementation is available.
+
+If multiple training versions exist, identify which version corresponds to the deployed model using its architecture, input signatures, metadata, thresholds, and exported configurations. Do not silently select an incompatible version.
+
+## 3. Fix AFib inference
+
+Inspect `backend/fastapi/app/ml/predictors.py` and all associated preprocessing utilities.
+
+Correct the previously identified preprocessing order mismatch.
+
+The expected training pipeline is:
+
+```text
+Raw ECG at 250 Hz
+    → Bandpass filtering (0.5–40 Hz)
+    → Resampling to 100 Hz
+    → 30-second window extraction
+    → Median/MAD normalization
+    → AFib inference
+```
+
+Verify this sequence against the original AFib V2 notebook and implement the exact training behavior.
+
+Additionally:
+
+- Verify the original filter order and resampling algorithm.
+- Verify the 3,000-sample input window.
+- Verify window stride and overlap.
+- Preserve the exported AFib classification threshold.
+- Correct any discrepancy in probability interpretation.
+- Do not replace the trained threshold with an arbitrary 0.5 threshold.
+- Do not concatenate disconnected clean ECG segments into an artificial continuous rhythm.
+- Do not classify insufficient usable signal as a confirmed negative AFib result.
+
+## 4. Fix PVC and PAC inference
+
+Inspect `backend/fastapi/app/ml/beats.py` and all associated beat-classification code.
+
+Correct the previously identified RR feature mismatches:
+
+| Feature | Expected training behavior |
+|---|---|
+| RR difference | Next RR minus previous RR |
+| Local RR history | Includes current previous RR |
+| Local heart rate | Based on local median RR |
+| RR division | Uses original numerical epsilon |
+
+The local heart rate calculation should match the original training implementation:
+
+```python
+60.0 / (local_median + 1e-6)
+```
+
+Verify all ten RR features against the original PVC and PAC training notebooks.
+
+Do not assume that both models use identical preprocessing merely because they have similar architectures.
+
+Ensure exact parity for:
+
+- R-peak detection.
+- Beat window alignment.
+- Beat window length.
+- Signal filtering.
+- Beat normalization.
+- RR feature ordering.
+- Local RR history length.
+- Feature scaling.
+- Boundary handling.
+- Missing RR interval handling.
+- Model input shapes.
+- Classification thresholds.
+
+Preserve separate PVC and PAC model configurations wherever their original training implementations differ.
+
+## 5. Fix and validate the Signal Quality model
+
+Inspect the original Signal Quality training notebook and deployed configuration.
+
+The expected configuration is:
+
+- Sampling frequency: 250 Hz.
+- Window duration: 10 seconds.
+- Window length: 2,500 samples.
+- Median/MAD normalization.
+- Clipping range: -20 to +20.
+- No additional bandpass filtering unless required by the original notebook.
+- Model output represents noise probability rather than cleanliness.
+
+Verify every parameter against the original training code.
+
+Investigate the previously observed behavior where the Signal Quality model rejected the first 70 seconds of a 120-second AFib recording, excluding almost the entire annotated AFib episode.
+
+Implement the following:
+
+- Preserve the trained quality threshold.
+- Expose per-window noise probability in development diagnostics.
+- Record accepted and rejected time intervals.
+- Preserve original recording timestamps.
+- Calculate usable signal duration accurately.
+- Add a development-only option to evaluate downstream models independently of the quality gate.
+- Keep quality gating enabled during normal application operation.
+- Do not arbitrarily relax the quality threshold to make test recordings pass.
+- Do not assume that an abnormal rhythm is necessarily a noisy signal.
+
+When insufficient usable ECG remains, return an inconclusive or limited assessment instead of a confident negative prediction.
+
+## 6. Validate PTB-XL inference
+
+Inspect the original PTB-XL training notebook.
+
+Verify:
+
+- Resampling to 100 Hz.
+- Original 10-second input windows.
+- Global Z-score normalization.
+- Original training mean and standard deviation.
+- Lead III input requirements.
+- Signal amplitude units.
+- Class ordering.
+- Individual classification thresholds.
+- Multi-label output interpretation.
+
+Do not replace global normalization with per-window normalization.
+
+Explicitly distinguish between recordings with verified Lead III placement and recordings with unknown or incompatible lead placement.
+
+Do not silently treat raw ADC values as millivolts.
+
+When lead placement or amplitude calibration is incompatible or unknown, communicate the resulting limitation rather than presenting unsupported morphology predictions as reliable clinical findings.
+
+## 7. Correct prediction aggregation
+
+Audit the complete analysis pipeline from raw ECG input to final report generation.
+
+Ensure that:
+
+- All five models receive their required preprocessing independently.
+- Signal quality rejection does not silently become a negative disease prediction.
+- AFib probabilities are aggregated consistently with the intended recording-level decision logic.
+- PVC and PAC detections retain correct beat timestamps.
+- Rejected intervals are not counted as normal rhythm.
+- Recording duration, analyzed duration, and excluded duration remain consistent.
+- Missing predictions are distinguished from negative predictions.
+- Model loading failures are distinguished from insufficient signal.
+- No prediction is fabricated when a model fails.
+- Partial analysis failures are handled gracefully.
+- Model scores are not presented as clinically calibrated diagnostic probabilities unless calibration has been established.
+
+Use clear result states where applicable:
+
+```text
+Detected
+Not detected
+Inconclusive
+Insufficient usable signal
+Model unavailable
+Analysis failed
+```
+
+## 8. Clean up the codebase
+
+Inspect the entire ML inference subsystem and its associated API, analysis, and reporting code.
+
+Remove genuinely unnecessary code, including:
+
+- Unused imports.
+- Dead functions.
+- Unreachable code.
+- Duplicate preprocessing implementations.
+- Obsolete model loaders.
+- Unused configuration variables.
+- Legacy inference paths that are no longer referenced.
+- Temporary debugging statements.
+- Redundant helper functions.
+- Stale comments and misleading documentation.
+- Unnecessary fallback implementations that conceal errors.
+
+Consolidate shared preprocessing utilities where the training requirements are genuinely identical.
+
+Keep model-specific preprocessing separate where required.
+
+Remove obsolete files only after verifying that they are not referenced by application code, tests, Docker configurations, or startup scripts.
+
+Do not delete:
+
+- Original training notebooks.
+- Trained model artifacts.
+- Required model metadata.
+- Database migrations.
+- Working API endpoints.
+- Authentication functionality.
+- Required documentation.
+- Existing valid tests.
+
+Do not perform unrelated frontend redesigns or large-scale repository restructuring.
+
+Keep the resulting implementation simple, readable, maintainable, and production-oriented.
+
+## 9. Centralize model configuration
+
+Establish one authoritative configuration source for each model.
+
+Avoid scattering hardcoded values across multiple files.
+
+Each model configuration must accurately represent:
+
+- Model identifier and version.
+- Artifact path.
+- Acquisition sampling frequency.
+- Model input sampling frequency.
+- Window length and stride.
+- Input dimensions.
+- Preprocessing parameters.
+- Normalization parameters.
+- Feature definitions.
+- Classification thresholds.
+- Output interpretation.
+
+Reuse existing exported configurations where valid.
+
+Correct inaccurate metadata and remove misleading warnings about inferred preprocessing once parity with the original training implementation has actually been verified.
+
+Do not remove legitimate warnings merely to make the interface look cleaner.
+
+## 10. Implement preprocessing parity tests
+
+Create automated tests that compare the original training preprocessing against production inference preprocessing.
+
+Use identical ECG inputs and verify:
+
+- Output array shapes.
+- Data types.
+- Resampled signal lengths.
+- Filtered signal values.
+- Normalized signal values.
+- Window boundaries.
+- Beat extraction boundaries.
+- RR feature values and ordering.
+- Numerical equivalence within justified floating-point tolerances.
+
+Include deterministic test cases covering:
+
+- Normal ECG.
+- Irregular RR intervals.
+- Constant signals.
+- Short recordings.
+- Noisy recordings.
+- Missing or invalid samples.
+- Recording boundaries.
+- Insufficient R-peaks.
+
+Do not merely test whether functions execute without exceptions. Test numerical preprocessing parity.
+
+## 11. Create an independent ML validation utility
+
+Create a lightweight command-line testing utility inside the repository.
+
+It must support:
+
+- Loading ECG recordings from CSV.
+- Accepting optional ground truth annotation CSVs.
+- Running each model independently.
+- Running all five models together.
+- Comparing gated and ungated inference.
+- Printing per-window model scores.
+- Printing beat-level predictions.
+- Printing signal quality rejection intervals.
+- Comparing predictions against available ground truth.
+- Exporting structured JSON results.
+
+Support commands equivalent to:
+
+```bash
+python scripts/validate_ml.py --csv AFIB_250Hz.csv --model afib
+
+python scripts/validate_ml.py --csv AFIB_250Hz.csv --model quality
+
+python scripts/validate_ml.py --csv AFIB_250Hz.csv \
+  --ground-truth AFIB_Ground_Truth.csv \
+  --model all --compare-gating
+```
+
+The utility must use the actual production preprocessing and model loaders rather than creating another independent inference implementation.
+
+Do not require Django or the React frontend to be running for standalone ML validation.
+
+## 12. Correct frontend and report interpretation
+
+Make minimal changes to the existing UI and PDF reporting logic where necessary.
+
+Ensure that:
+
+- Poor signal quality is clearly communicated.
+- An inconclusive AFib assessment is not displayed as a green negative result.
+- Excluded recording intervals are displayed accurately.
+- Analyzed duration and total recording duration are distinguished.
+- Unavailable model results are clearly identified.
+- Unverified morphology predictions carry appropriate limitations.
+- Results are presented as AI-assisted screening findings rather than confirmed medical diagnoses.
+
+Preserve the existing visual design unless a small change is necessary to communicate these states correctly.
+
+## 13. Execute validation
+
+After implementing the changes:
+
+- Run existing backend tests.
+- Run the new preprocessing parity tests.
+- Run syntax and import checks.
+- Verify all five model loaders.
+- Run standalone inference using available ECG test recordings.
+- Test the complete analysis pipeline.
+- Verify frontend compilation if frontend files were modified.
+- Fix failures introduced by the changes.
+
+If a required model artifact or test recording is unavailable, report that specific validation as blocked. Do not claim it passed.
+
+## 14. Final deliverables
+
+Complete the implementation directly in the repository.
+
+After completing the work, provide only a concise implementation summary containing:
+
+1. Files modified.
+2. Files removed and why.
+3. Confirmed preprocessing mismatches corrected.
+4. Tests executed and their actual results.
+5. Remaining issues or blocked validations.
+6. Commands to run the independent ML validation utility.
+
+Do not stop after identifying problems. Implement the fixes.
+
+Do not retrain models.
+
+Do not introduce unnecessary complexity.
+
+The primary objective is exact training-inference parity, reliable signal-quality handling, accurate model integration, and a clean, maintainable ML inference codebase.

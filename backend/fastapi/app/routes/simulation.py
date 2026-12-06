@@ -25,8 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import UserPrincipal, require_user
 from app.db import get_session
 from app.errors import APIError
+from app.ml.recording_eval import AnnotationError, parse_annotations
+from app.models import SessionAnnotation
 from app.registry import ACTIVE, require_viewer
 from app.schemas import (
+    AnnotationStatus,
     ReplayStartedResponse,
     ScenarioInfo,
     SimulationStartRequest,
@@ -213,3 +216,93 @@ async def replay_csv(
         sample_count=parsed.sample_count,
         notes=parsed.notes,
     )
+
+
+#: Ground-truth annotations are text and normally a few kilobytes; the cap is
+#: generous for a beat-level file but still bounded.
+MAX_ANNOTATION_BYTES = 4 * 1024 * 1024
+
+
+@router.put(
+    "/sessions/{session_id}/annotations",
+    response_model=AnnotationStatus,
+)
+async def upload_annotations(
+    session_id: uuid.UUID,
+    request: Request,
+    name: str | None = Query(default=None, max_length=120),
+    user: UserPrincipal = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> AnnotationStatus:
+    """Attach an optional ground-truth annotation CSV to a recording.
+
+    The file is validated with the same parser the standalone validation utility
+    uses. It is optional: without it the analysis reports that
+    recording-specific evaluation is unavailable, never that every prediction
+    was correct.
+    """
+
+    await require_viewer(session, session_id, user)
+    body = await request.body()
+    if not body:
+        raise APIError(
+            status_code=422,
+            detail="The annotation file is empty.",
+            code="validation_error",
+            errors=[{"field": "file", "message": "no bytes received"}],
+        )
+    if len(body) > MAX_ANNOTATION_BYTES:
+        raise APIError(
+            status_code=413,
+            detail=f"The annotation file is larger than {MAX_ANNOTATION_BYTES // (1024 * 1024)} MB.",
+            code="payload_too_large",
+        )
+    text = body.decode("utf-8", errors="replace").lstrip("\ufeff")
+    try:
+        annotations, kind = parse_annotations(text)
+    except AnnotationError as exc:
+        raise APIError(
+            status_code=422,
+            detail=str(exc),
+            code="validation_error",
+            errors=[{"field": "file", "message": str(exc)}],
+        ) from exc
+
+    row = await session.get(SessionAnnotation, session_id)
+    if row is None:
+        row = SessionAnnotation(
+            session_id=session_id,
+            content=text,
+            filename=(name or "annotations.csv")[:120],
+            annotation_kind=kind,
+            row_count=len(annotations),
+        )
+        session.add(row)
+    else:
+        row.content = text
+        row.filename = (name or row.filename or "annotations.csv")[:120]
+        row.annotation_kind = kind
+        row.row_count = len(annotations)
+    await session.commit()
+
+    return AnnotationStatus(
+        session_id=session_id,
+        filename=row.filename,
+        annotation_kind=kind,  # type: ignore[arg-type]
+        row_count=len(annotations),
+    )
+
+
+@router.delete("/sessions/{session_id}/annotations", status_code=204)
+async def delete_annotations(
+    session_id: uuid.UUID,
+    user: UserPrincipal = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    """Remove the annotation file so the next analysis is unannotated again."""
+
+    await require_viewer(session, session_id, user)
+    row = await session.get(SessionAnnotation, session_id)
+    if row is not None:
+        await session.delete(row)
+        await session.commit()

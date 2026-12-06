@@ -8,6 +8,7 @@ import {
   replayCsv,
   simulationScenarios,
   startScenario,
+  uploadAnnotations,
   type ScenarioInfo,
 } from '@/features/simulator/api'
 import { Icon } from '@/shared/icons/Icon'
@@ -15,6 +16,7 @@ import type { Device, Session } from '@/shared/types'
 import { ErrorBanner, Modal, Notice } from '@/shared/ui'
 
 const MAX_BYTES = 20 * 1024 * 1024
+const MAX_ANNOTATION_BYTES = 4 * 1024 * 1024
 const MIN_RATE_HZ = 100
 const MAX_RATE_HZ = 2000
 const DURATIONS = [
@@ -93,6 +95,7 @@ export function SimulateCsvDialog({
   const [scenarioSeconds, setScenarioSeconds] = useState(60)
   const [fullName, setFullName] = useState(defaultName)
   const [file, setFile] = useState<File | null>(null)
+  const [annotationFile, setAnnotationFile] = useState<File | null>(null)
   const [rateHz, setRateHz] = useState(200)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -129,6 +132,18 @@ export function SimulateCsvDialog({
     setFile(next)
   }
 
+  function chooseAnnotationFile(next: File | null) {
+    setError(null)
+    if (next && next.size > MAX_ANNOTATION_BYTES) {
+      setError(
+        `That annotation file is ${(next.size / (1024 * 1024)).toFixed(1)} MB; the limit is 4 MB.`,
+      )
+      setAnnotationFile(null)
+      return
+    }
+    setAnnotationFile(next)
+  }
+
   async function submit() {
     if (mode === 'csv' && !file) return
     if (mode === 'csv' && (rateHz < MIN_RATE_HZ || rateHz > MAX_RATE_HZ)) {
@@ -163,6 +178,9 @@ export function SimulateCsvDialog({
       if (mode === 'scenario') {
         await startScenario(session.id, scenarioKey, scenarioSeconds)
       } else if (file) {
+        if (annotationFile) {
+          await uploadAnnotations(session.id, annotationFile)
+        }
         await replayCsv(session.id, file, rateHz)
       }
       onStarted(session)
@@ -298,6 +316,24 @@ export function SimulateCsvDialog({
               <small>
                 One voltage column, or <code>time,voltage</code>. A header row is optional;
                 the server keeps the file&apos;s own rate (100–2000 Hz).
+              </small>
+            </label>
+
+            <label className="field">
+              <span>Optional ground-truth annotations (CSV)</span>
+              <input
+                type="file"
+                accept=".csv,.txt,text/csv,text/plain"
+                onChange={(event) =>
+                  chooseAnnotationFile(event.target.files?.[0] ?? null)
+                }
+                disabled={busy}
+              />
+              <small>
+                Intervals (<code>start_seconds,end_seconds,label</code>) or beats
+                (<code>seconds,label</code>). When supplied, the analysis shows
+                recording-specific confusion matrices in addition to the model&apos;s
+                held-out test results.
               </small>
             </label>
 

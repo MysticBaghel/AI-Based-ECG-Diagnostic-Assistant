@@ -6,11 +6,15 @@ import type { ReportMeta } from '@/shared/types'
 export function ReportHistoryCard({
   reports,
   loading,
+  busy = false,
   onDownload,
+  onRegenerate,
 }: {
   reports: ReportMeta[]
   loading: boolean
+  busy?: boolean
   onDownload: (report: ReportMeta) => void
+  onRegenerate?: () => void
 }) {
   return (
     <section className="panel">
@@ -19,6 +23,17 @@ export function ReportHistoryCard({
           <h2>Report history</h2>
           <p>Every PDF is stored with the analysis snapshot it was generated from</p>
         </div>
+        {onRegenerate && (
+          <button
+            type="button"
+            className="button button--ghost button--sm"
+            onClick={onRegenerate}
+            disabled={busy}
+          >
+            <Icon name="refresh" size={14} />
+            {busy ? 'Regenerating…' : 'Regenerate PDF'}
+          </button>
+        )}
       </div>
       <div className="panel__body">
         {loading ? (

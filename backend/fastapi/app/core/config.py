@@ -87,21 +87,35 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # --- Analysis ---------------------------------------------------------
-    #: Optional path to a trained 1-D CNN checkpoint (see app/inference.py and
-    #: ml/ecg_train.ipynb). Empty means "no model is deployed": analysis still
-    #: reports deterministic DSP measurements, and the ML section explicitly
-    #: says unavailable.
-    ecg_model_path: str | None = None
-    #: Torch device for inference. ``cuda`` falls back to CPU when unavailable.
-    ecg_model_device: str = "cpu"
-    #: Maximum number of 30-second windows scored per recording. A 30-minute
-    #: recording must not turn one analysis request into hundreds of CNN passes.
-    ecg_max_windows: int = 8
-    #: Minimum signal-quality score (0-100) before rhythm measurements are
-    #: reported. Below it the analysis is stored as "unusable".
+    #: Directory holding the five extracted .keras artifacts. Empty means
+    #: ``<repository>/ml/models`` (created by ``scripts/prepare_models.py``).
+    #: When the directory or a file is missing, that model reports itself as
+    #: unavailable and the analysis is marked partial; no probability is
+    #: fabricated.
+    ecg_models_dir: str | None = None
+    #: Set false to run the DSP-only path on a deployment without TensorFlow.
+    ecg_models_enabled: bool = True
+    #: Caps that stop one long recording from turning an analysis request into
+    #: thousands of model passes. The analysis says so in ``warnings``.
+    ecg_max_ptbxl_windows: int = 120
+    ecg_max_rhythm_windows: int = 20
+    ecg_max_beats: int = 5000
+    #: Minimum usable (quality-gated) signal before cardiac models run. Below it
+    #: the analysis is stored as "insufficient_quality", never as "normal".
+    ecg_min_usable_seconds: float = 10.0
+    #: Minimum duration for a recording to be analysed at all.
     min_signal_quality: float = 35.0
     #: A recording shorter than this cannot support a heart-rate estimate.
     min_analysis_seconds: float = 2.5
+
+    # --- Django callbacks -------------------------------------------------
+    #: Django owns the business session record. After a simulator run ends,
+    #: FastAPI finalizes that record through a small signed internal endpoint.
+    #: Empty disables the callback (the test suite and standalone deployments).
+    django_base_url: str | None = None
+    #: Keep the callback short: it happens on the simulator task, after the
+    #: final chunk is stored.
+    django_callback_timeout_seconds: float = 3.0
 
     # --- AI advisory ------------------------------------------------------
     #: ``template`` returns the deterministic, hard-coded advice used until the
@@ -150,11 +164,21 @@ MAX_FUTURE_SECONDS = settings.max_future_seconds
 MAX_ECG_SAMPLES_PER_CHUNK = settings.max_ecg_samples_per_chunk
 MIN_ECG_SAMPLE_RATE_HZ = settings.min_ecg_sample_rate_hz
 MAX_ECG_SAMPLE_RATE_HZ = settings.max_ecg_sample_rate_hz
-ECG_MODEL_PATH = settings.ecg_model_path
-ECG_MODEL_DEVICE = settings.ecg_model_device
-ECG_MAX_WINDOWS = settings.ecg_max_windows
+_models_dir = settings.ecg_models_dir
+ECG_MODELS_DIR = (
+    Path(_models_dir).expanduser()
+    if _models_dir
+    else ROOT_DIR / "ml" / "models"
+)
+ECG_MODELS_ENABLED = settings.ecg_models_enabled
+ECG_MAX_PTBXL_WINDOWS = settings.ecg_max_ptbxl_windows
+ECG_MAX_RHYTHM_WINDOWS = settings.ecg_max_rhythm_windows
+ECG_MAX_BEATS = settings.ecg_max_beats
+ECG_MIN_USABLE_SECONDS = settings.ecg_min_usable_seconds
 MIN_SIGNAL_QUALITY = settings.min_signal_quality
 MIN_ANALYSIS_SECONDS = settings.min_analysis_seconds
+DJANGO_BASE_URL = (settings.django_base_url or "").rstrip("/")
+DJANGO_CALLBACK_TIMEOUT_SECONDS = settings.django_callback_timeout_seconds
 AI_ADVISOR_PROVIDER = settings.ai_advisor_provider
 AI_ADVISOR_API_URL = settings.ai_advisor_api_url
 AI_ADVISOR_API_KEY = settings.ai_advisor_api_key

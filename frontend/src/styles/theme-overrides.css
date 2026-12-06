@@ -183,23 +183,10 @@
   background: #0f766e;
 }
 
-.role-chip {
-  color: var(--accent);
-  background: #eaf7f4;
-  border-color: #cdebe6;
-}
-
-.role-chip--admin {
-  color: #6d28d9;
-  background: #f5f0ff;
-  border-color: #e3d8fa;
-}
-
 /* print-friendly safety */
 @media print {
   .sidebar,
   .topbar,
-  .disclaimer-strip,
   .footer,
   .page-header__actions {
     display: none !important;
@@ -291,5 +278,18 @@
 .row-menu__trigger:hover,
 .row-menu__trigger[aria-expanded='true'] {
   background: var(--surface-2);
+  color: var(--text);
+}
+
+/* light theme key/value rows */
+.kv-list > div {
+  border-bottom: 1px solid #eef2f4;
+}
+
+.kv-list span {
+  color: var(--muted);
+}
+
+.kv-list strong {
   color: var(--text);
 }

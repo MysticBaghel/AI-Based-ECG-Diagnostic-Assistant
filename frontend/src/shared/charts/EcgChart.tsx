@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 
+import {
+  drawEcgOverlays,
+  type EcgChartMarker,
+  type EcgChartRegion,
+} from './ecgOverlays'
+
 const AXIS_COLOR = '#7f8aa0'
 const GRID_COLOR = 'rgba(148, 163, 184, 0.09)'
 const FONT = '11px ui-sans-serif, system-ui, sans-serif'
@@ -14,6 +20,10 @@ interface EcgChartProps {
   emptyLabel?: string
   unit?: string
   theme?: 'dark' | 'paper'
+  /** Optional beat/rhythm annotations. The monitor passes none, so its plot is unchanged. */
+  markers?: EcgChartMarker[]
+  /** Optional shaded spans: AFib-positive regions and excluded quality regions. */
+  regions?: EcgChartRegion[]
 }
 
 /**
@@ -22,6 +32,10 @@ interface EcgChartProps {
  * uPlot owns its canvas, so React never re-renders 2 000 points. The component
  * measures its container and hands uPlot a new width instead of relying on a
  * window resize listener, which also handles the sidebar collapsing.
+ *
+ * Annotations are optional and drawn with uPlot's `draw` hook. They are held in
+ * refs so changing the marker list redraws the canvas instead of rebuilding the
+ * whole plot (which would reset the cursor and zoom).
  */
 export function EcgChart({
   x,
@@ -31,9 +45,13 @@ export function EcgChart({
   emptyLabel = 'Waiting for the first ECG chunk…',
   unit = 'mV',
   theme = 'dark',
+  markers,
+  regions,
 }: EcgChartProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const plotRef = useRef<uPlot | null>(null)
+  const markersRef = useRef<EcgChartMarker[]>(markers ?? [])
+  const regionsRef = useRef<EcgChartRegion[]>(regions ?? [])
   const [width, setWidth] = useState(0)
   const paper = theme === 'paper'
   const stroke = color ?? (paper ? '#0b3444' : '#2dd4bf')
@@ -54,6 +72,12 @@ export function EcgChart({
   }, [])
 
   useEffect(() => {
+    markersRef.current = markers ?? []
+    regionsRef.current = regions ?? []
+    plotRef.current?.redraw()
+  }, [markers, regions])
+
+  useEffect(() => {
     const host = hostRef.current
     if (!host || width < 10) return
 
@@ -64,6 +88,12 @@ export function EcgChart({
         padding: paper ? [8, 10, 8, 10] : [10, 12, 0, 0],
         legend: { show: false },
         cursor: { show: true, drag: { x: true, y: false } },
+        hooks: {
+          draw: [
+            (self) =>
+              drawEcgOverlays(self, markersRef.current, regionsRef.current, paper),
+          ],
+        },
         scales: {
           x: { time: false },
           y: {
