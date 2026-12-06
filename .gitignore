@@ -66,3 +66,5 @@ ml/models/
 /ss-of-errors/
 /prompt-*
 /.tmp/
+
+/ui/
